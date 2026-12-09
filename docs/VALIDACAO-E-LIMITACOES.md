@@ -4,7 +4,7 @@
 
 Na versão 0.2.5, o log enviado durante o teste no Windows mostra que o Gradle concluiu `assembleDebug` com `BUILD SUCCESSFUL` e gerou o APK. A etapa seguinte do script interrompeu a execução porque exigia um arquivo de pelo menos 20.000 bytes. A checagem não examinava a estrutura do APK e produziu um falso negativo.
 
-A versão 0.2.6 remove esse limite arbitrário. O compilador Windows verifica a estrutura ZIP do APK, procura os arquivos essenciais e usa `aapt` para conferir o identificador do pacote. O GitHub Actions repete a compilação e faz verificações independentes antes de publicar os arquivos.
+A versão 0.2.6 removeu esse limite arbitrário; a versão 0.2.7 mantém essa validação e acrescenta a distribuição autônoma do aplicativo Windows. O compilador Windows verifica a estrutura ZIP do APK, procura os arquivos essenciais e usa `aapt` para conferir o identificador do pacote. O GitHub Actions repete a compilação e faz verificações independentes antes de publicar os arquivos.
 
 ## Verificações automáticas
 

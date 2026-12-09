@@ -18,11 +18,6 @@ jobs:
       - name: Baixar o repositório
         uses: actions/checkout@v4
 
-      - name: Extrair o código-fonte do laboratório
-        run: |
-          mkdir workspace
-          unzip -q source/ProjectivyBridge-Lab-0.2.6.zip -d workspace
-
       - name: Configurar JDK 17
         uses: actions/setup-java@v4
         with:
@@ -45,17 +40,17 @@ jobs:
           gradle-version: '8.7'
 
       - name: Compilar APK
-        working-directory: workspace/Sonda
+        working-directory: Sonda
         shell: bash
         run: |
           set -o pipefail
           gradle --no-daemon --stacktrace --console=plain assembleDebug 2>&1 | tee compilacao-sonda.log
 
-      - name: Conferir o APK e montar os arquivos da versão
+      - name: Conferir o APK Android
         shell: bash
         run: |
           set -euo pipefail
-          APK="workspace/Sonda/app/build/outputs/apk/debug/app-debug.apk"
+          APK="Sonda/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           unzip -tq "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
@@ -64,43 +59,35 @@ jobs:
           printf '%s\n' "$BADGING" | grep -F "targetSdkVersion:'28'"
           mkdir -p dist
           cp "$APK" dist/BridgeLabProbe.apk
-          cp source/ProjectivyBridge-Lab-0.2.6.zip dist/ProjectivyBridge-Lab-Windows.zip
-          (
-            cd dist
-            sha256sum BridgeLabProbe.apk ProjectivyBridge-Lab-Windows.zip > SHA256SUMS.txt
-          )
-          printf 'Commit: %s\nVersão: 0.2.6\n' "$GITHUB_SHA" > dist/BUILD-INFO.txt
 
-      - name: Guardar arquivos desta compilação
+      - name: Guardar APK para a compilação Windows
         uses: actions/upload-artifact@v4
         with:
-          name: ProjectivyBridge-Lab-${{ github.run_number }}
-          path: |
-            dist/BridgeLabProbe.apk
-            dist/ProjectivyBridge-Lab-Windows.zip
-            dist/SHA256SUMS.txt
-            dist/BUILD-INFO.txt
-            workspace/Sonda/compilacao-sonda.log
+          name: lab-android-\${{ github.run_number }}
+          path: dist/BridgeLabProbe.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
-  powershell:
-    name: Verificar scripts do Windows
+  windows_app:
+    name: Compilar aplicativo Windows EXE
+    needs: [android]
     runs-on: windows-latest
     steps:
       - name: Baixar o repositório
         uses: actions/checkout@v4
 
-      - name: Extrair o código-fonte do laboratório
-        shell: pwsh
-        run: Expand-Archive -LiteralPath 'source\ProjectivyBridge-Lab-0.2.6.zip' -DestinationPath 'workspace'
+      - name: Baixar APK Android desta mesma compilação
+        uses: actions/download-artifact@v4
+        with:
+          name: lab-android-\${{ github.run_number }}
+          path: android-artifact
 
       - name: Verificar sintaxe PowerShell
-        shell: pwsh
+        shell: powershell
         run: |
           $files = @(
-            'workspace/ProjectivyBridge-Lab.ps1',
-            'workspace/Sonda/Compilar-Sonda.ps1'
+            'ProjectivyBridge-Lab.ps1',
+            'Sonda/Compilar-Sonda.ps1'
           )
           foreach ($file in $files) {
             $tokens = $null
@@ -117,52 +104,149 @@ jobs:
             Write-Host "Sintaxe válida: $file"
           }
 
+      - name: Instalar compilador de executáveis PowerShell
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ps2exe -RequiredVersion 1.0.18 -Repository PSGallery -Scope CurrentUser -Force -AllowClobber
+          Import-Module ps2exe -RequiredVersion 1.0.18 -Force
+          Get-Command Invoke-PS2EXE | Format-List Name,Source,Version
+
+      - name: Compilar EXE autônomo com APK e referências incorporados
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $apkItem = Get-ChildItem -Path 'android-artifact' -Filter 'BridgeLabProbe.apk' -File -Recurse | Select-Object -First 1
+          if (-not $apkItem) { throw 'O APK da mesma compilação não foi encontrado para incorporação.' }
+
+          $ref282 = (Resolve-Path 'Referencias\ProjectivyBridge-2.8.2-revisado.zip').Path
+          $ref290 = (Resolve-Path 'Referencias\ProjectivyBridge-2.9.0.zip').Path
+          $embedFiles = @{
+            '%LOCALAPPDATA%\ProjectivyBridgeLab\Recursos\BridgeLabProbe.apk' = $apkItem.FullName
+            '%LOCALAPPDATA%\ProjectivyBridgeLab\Referencias\ProjectivyBridge-2.8.2-revisado.zip' = $ref282
+            '%LOCALAPPDATA%\ProjectivyBridgeLab\Referencias\ProjectivyBridge-2.9.0.zip' = $ref290
+          }
+
+          New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
+          $compileArgs = @{
+            inputFile = 'ProjectivyBridge-Lab.ps1'
+            outputFile = 'dist\ProjectivyBridge-Lab.exe'
+            noConsole = $true
+            x64 = $true
+            STA = $true
+            DPIAware = $true
+            title = 'ProjectivyBridge Lab'
+            description = 'Diagnóstico passivo de Fire TV via ADB'
+            company = 'ProjectivyBridge Lab'
+            product = 'ProjectivyBridge Lab'
+            version = '0.2.7.0'
+            embedFiles = $embedFiles
+          }
+          Invoke-PS2EXE @compileArgs
+
+          $exe = Get-Item 'dist\ProjectivyBridge-Lab.exe'
+          if ($exe.Length -lt 100000) { throw "O EXE parece incompleto ($($exe.Length) bytes)." }
+          $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($exe.FullName)
+          if (-not $assembly.Name) { throw 'O arquivo gerado não foi reconhecido como assembly .NET.' }
+          Write-Host "EXE validado: $($exe.Length) bytes; assembly $($assembly.Name)."
+          Get-FileHash $exe.FullName -Algorithm SHA256
+
+          $resourcePaths = @(
+            (Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Recursos\BridgeLabProbe.apk'),
+            (Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Referencias\ProjectivyBridge-2.8.2-revisado.zip'),
+            (Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Referencias\ProjectivyBridge-2.9.0.zip')
+          )
+          $proc = Start-Process -FilePath $exe.FullName -PassThru -WindowStyle Hidden
+          try {
+            $deadline = (Get-Date).AddSeconds(20)
+            do {
+              $missing = @($resourcePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+              if ($missing.Count -eq 0) { break }
+              Start-Sleep -Milliseconds 500
+            } while ((Get-Date) -lt $deadline)
+
+            if ($missing.Count -gt 0) {
+              throw ('O EXE não extraiu todos os recursos incorporados: ' + ($missing -join '; '))
+            }
+            Start-Sleep -Seconds 2
+            if ($proc.HasExited) { throw "O EXE encerrou durante o teste de inicialização (código $($proc.ExitCode))." }
+            Write-Host 'Inicialização do EXE e extração dos três recursos incorporados confirmadas.'
+          }
+          finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Guardar aplicativo Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-windows-\${{ github.run_number }}
+          path: dist/ProjectivyBridge-Lab.exe
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publicar pré-release
-    needs: [android, powershell]
+    needs: [android, windows_app]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Baixar arquivos compilados
+      - name: Baixar APK Android
         uses: actions/download-artifact@v4
         with:
-          name: ProjectivyBridge-Lab-${{ github.run_number }}
-          path: release-assets
+          name: lab-android-\${{ github.run_number }}
+          path: release-assets/android
 
-      - name: Publicar Release de laboratório
+      - name: Baixar aplicativo Windows
+        uses: actions/download-artifact@v4
+        with:
+          name: lab-windows-\${{ github.run_number }}
+          path: release-assets/windows
+
+      - name: Validar os dois aplicativos e publicar pré-release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: \${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="lab-0.2.6-build-${GITHUB_RUN_NUMBER}"
-          SHORT_SHA="${GITHUB_SHA:0:7}"
+          APK="$(find release-assets/android -type f -name 'BridgeLabProbe.apk' -print -quit)"
+          EXE="$(find release-assets/windows -type f -name 'ProjectivyBridge-Lab.exe' -print -quit)"
+          test -n "$APK" && test -s "$APK"
+          test -n "$EXE" && test -s "$EXE"
+          unzip -tq "$APK"
+          if [[ "$(head -c 2 "$EXE")" != "MZ" ]]; then
+            echo "O aplicativo Windows não possui assinatura PE MZ." >&2
+            exit 1
+          fi
+
+          APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
+          EXE_SHA="$(sha256sum "$EXE" | cut -d ' ' -f 1)"
+          TAG="lab-0.2.7-build-\${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="\${GITHUB_SHA:0:7}"
           NOTES=$(mktemp)
           cat > "$NOTES" <<EOF_NOTES
-          Compilação de laboratório gerada após a validação do APK e dos scripts PowerShell.
+          ProjectivyBridge Lab 0.2.7 — dois aplicativos prontos para uso.
 
-          - Commit: \`${GITHUB_SHA}\`
-          - Execução: #${GITHUB_RUN_NUMBER}
-          - Sonda: Android APK, pacote \`com.projectivybridge.labprobe\`
-          - Compatibilidade declarada: Android API 23 ou superior; referência de teste Fire OS 7 / API 28.
+          Downloads desta versão:
+          - ProjectivyBridge-Lab.exe: aplicativo Windows autônomo x64. Inclui a sonda APK e os arquivos de referência; baixa o ADB oficial sob demanda.
+          - BridgeLabProbe.apk: sonda Android para instalação manual.
 
-          Esta versão ainda precisa ser testada em um Fire TV. A compilação automática não comprova o comportamento do aparelho.
+          Integridade SHA-256:
+          - Windows EXE: \${EXE_SHA}
+          - Android APK: \${APK_SHA}
+
+          Commit: \${GITHUB_SHA}
+          Execução: #\${GITHUB_RUN_NUMBER}
+
+          O build automático valida os arquivos e a estrutura do APK. A operação real ainda precisa ser testada no Windows e no Fire TV.
           EOF_NOTES
-          ASSET_DIR="release-assets/dist"
-          for file in BridgeLabProbe.apk ProjectivyBridge-Lab-Windows.zip SHA256SUMS.txt BUILD-INFO.txt; do
-            test -s "$ASSET_DIR/$file"
-          done
-          unzip -tq "$ASSET_DIR/BridgeLabProbe.apk"
-          (cd "$ASSET_DIR" && sha256sum -c SHA256SUMS.txt)
 
           gh release create "$TAG" \
-            "$ASSET_DIR/BridgeLabProbe.apk" \
-            "$ASSET_DIR/ProjectivyBridge-Lab-Windows.zip" \
-            "$ASSET_DIR/SHA256SUMS.txt" \
-            "$ASSET_DIR/BUILD-INFO.txt" \
+            "$EXE" \
+            "$APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ProjectivyBridge Lab 0.2.6 — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --title "ProjectivyBridge Lab 0.2.7 — build \${GITHUB_RUN_NUMBER} (\${SHORT_SHA})" \
             --notes-file "$NOTES" \
             --prerelease

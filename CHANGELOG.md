@@ -1,9 +1,18 @@
 # Histórico de versões
 
+## 0.2.7
+
+- O aplicativo Windows passa a ser distribuído como um executável .exe autônomo x64, sem exigir extração de ZIP ou execução manual de PowerShell.
+- O executável incorpora a sonda APK e os dois arquivos de referência usados na comparação de versões. Os recursos são preparados automaticamente no perfil do usuário.
+- O botão Instalar sonda APK usa a cópia incorporada ao próprio executável, correspondente à mesma compilação.
+- O ADB continua sendo baixado pelo próprio aplicativo, sob demanda, a partir dos Android Platform-Tools oficiais.
+- Os relatórios passam a ser salvos em %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios.
+- A Release passa a publicar somente dois aplicativos: ProjectivyBridge-Lab.exe e BridgeLabProbe.apk.
+
 ## 0.2.6
 
-- Corrigida a validação final do APK no compilador Windows. A versão anterior podia rejeitar um APK válido por causa de um limite arbitrário de 20 KB, mesmo após o Gradle concluir `assembleDebug` com sucesso.
-- A validação passou a conferir a estrutura do arquivo e o identificador do pacote com `aapt`.
+- Corrigida a validação final do APK no compilador Windows. A versão anterior podia rejeitar um APK válido por causa de um limite arbitrário de 20 KB, mesmo após o Gradle concluir assembleDebug com sucesso.
+- A validação passou a conferir a estrutura do arquivo e o identificador do pacote com aapt.
 - Incluída compilação automatizada e publicação de pré-release com o APK, o pacote Windows e hashes SHA-256.
 - Mantida a coleta passiva, sem limpeza de memória ou alterações no sistema.
 
@@ -16,7 +25,7 @@
 ## 0.2.3
 
 - Melhorias na captura de processos e erros do ADB.
-- Ajustes na leitura de eventos `getevent -lt` e compatibilidade de inicialização do serviço Android.
+- Ajustes na leitura de eventos getevent -lt e compatibilidade de inicialização do serviço Android.
 
 ## 0.2.0
 

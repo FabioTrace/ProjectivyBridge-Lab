@@ -1,8 +1,36 @@
 # ProjectivyBridge Lab
 
-Ferramentas para registrar e comparar o comportamento do Fire TV durante os testes do botão HOME. O laboratório reúne um aplicativo Windows que trabalha com ADB e um APK de apoio instalado no aparelho.
+Ferramentas para registrar e comparar o comportamento do Fire TV durante os testes do botão HOME. O laboratório reúne um aplicativo Windows autônomo e um APK de apoio instalado no aparelho.
 
 O objetivo é medir o que acontece — não alterar o funcionamento do Fire TV. A coleta padrão é passiva: o Lab não troca o launcher, não intercepta a tecla HOME, não encerra processos e não muda configurações do sistema.
+
+## Downloads
+
+Cada pré-release disponibiliza somente dois aplicativos: **ProjectivyBridge-Lab.exe** para Windows e **BridgeLabProbe.apk** para Android/Fire TV.
+
+O EXE é autônomo: já contém a sonda APK e os arquivos de referência usados na comparação. Não é necessário baixar ou extrair um pacote ZIP, executar um arquivo .ps1 ou instalar PowerShell separadamente. O ADB é baixado pelo próprio aplicativo quando necessário.
+
+O APK separado serve para instalação manual. O botão **Instalar sonda APK** no aplicativo Windows já usa a cópia incorporada ao executável da mesma versão.
+
+## Requisitos
+
+- Windows 10 ou 11, 64 bits.
+- Conexão com a internet para baixar os Android Platform-Tools oficiais na primeira utilização, caso o ADB ainda não esteja instalado.
+- Depuração ADB ativada no Fire TV e autorização do computador na televisão.
+
+O executável usa os componentes PowerShell 5.1 e .NET Framework 4.x do próprio Windows; não é necessário instalá-los separadamente.
+
+## Usar no Windows
+
+1. Baixe ProjectivyBridge-Lab.exe na página de [Releases](../../releases).
+2. Salve o executável em uma pasta do usuário, como Downloads, e abra-o.
+3. Ative a depuração ADB no Fire TV e autorize o computador quando o aviso aparecer na televisão.
+4. No aplicativo, use **Baixar ADB** caso o ADB ainda não esteja disponível; depois atualize a lista de dispositivos.
+5. Conecte pelo endereço IP do Fire TV ou por USB, quando houver suporte.
+6. Use **Instalar sonda APK** para instalar a sonda incorporada ao EXE. Abra a sonda no Fire TV e conceda Usage Stats; a acessibilidade é opcional.
+7. Inicie uma sessão, execute um cenário de cada vez e finalize a sessão para gerar os relatórios.
+
+Os relatórios ficam em %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios, independentemente de onde o EXE foi salvo.
 
 ## Componentes
 
@@ -11,32 +39,6 @@ O objetivo é medir o que acontece — não alterar o funcionamento do Fire TV. 
 - **Relatórios:** cruza os registros usando identificadores de sessão e marcadores de relógio. O alinhamento é aproximado; os dados brutos devem ser mantidos para conferência.
 
 A sonda complementa o ADB. Ela não tem privilégios especiais, não recebe diretamente a tecla HOME e não lê o conteúdo das janelas.
-
-## Arquivos
-
-- `ProjectivyBridge-Lab.ps1` e `Iniciar-Lab.bat`: interface e controle no Windows.
-- `Sonda/`: projeto Android e compilador local do APK.
-- `Referencias/`: cópias de referência do Bridge 2.8.2 e 2.9.0 usadas na comparação estática.
-- `docs/`: arquitetura, limites e roteiro de testes.
-
-## Usar no Windows
-
-1. Baixe o pacote **ProjectivyBridge-Lab-Windows.zip** na página de [Releases](../../releases) e extraia o conteúdo para uma pasta comum.
-2. Ative a depuração ADB no Fire TV e autorize o computador quando o aviso aparecer na televisão.
-3. Execute `Iniciar-Lab.bat`.
-4. Conecte o aparelho pelo endereço IP exibido nas configurações de rede do Fire TV.
-5. Instale a sonda pelo botão correspondente na interface, ou instale o APK disponibilizado junto com o pacote da versão.
-6. Inicie uma sessão, execute um cenário de cada vez e finalize a sessão para gerar os relatórios.
-
-O ADB continua sendo a fonte principal. A sessão externa pode ser usada mesmo quando a sonda não está instalada ou alguma permissão não está disponível.
-
-## Sonda Android
-
-O APK compilado fica disponível na mesma Release que o pacote Windows. Para compilar localmente, execute `Sonda\\Compilar-Sonda.bat`. O script prepara JDK 17, Gradle 8.7 e os componentes necessários do Android SDK no perfil do usuário, sem substituir o Java instalado no Windows.
-
-Na primeira execução, o SDK Manager pode pedir que você leia e aceite as licenças do Android SDK. A compilação exige conexão com a internet para baixar ferramentas e dependências.
-
-O projeto usa `minSdk 23`, `targetSdk 28` e `compileSdk 35`. O alvo de referência dos testes é Fire OS 7 / Android API 28.
 
 ## Cenários iniciais
 
@@ -50,13 +52,13 @@ Faça pelo menos três repetições de cada cenário, sem executar limpeza de me
 
 Anote qualquer diferença observada na tela. O vídeo do comportamento, quando necessário, deve ser guardado separadamente; o Lab não grava a tela.
 
-O roteiro completo está em [`docs/PLANO-DE-TESTES.md`](docs/PLANO-DE-TESTES.md).
+O roteiro completo está em [docs/PLANO-DE-TESTES.md](docs/PLANO-DE-TESTES.md).
 
 ## O que os dados permitem concluir
 
 Os registros podem mostrar latência, transições de atividade, processos visíveis, pressão de memória e quais eventos foram ou não expostos pelo firmware. Isoladamente, eles não provam que um processo causou uma piscada, que uma rotina liberou determinada quantidade de RAM ou que o resultado será igual em outros modelos de Fire TV.
 
-`getevent` pode ser bloqueado pelo firmware. Usage Stats pode omitir ou atrasar eventos. Acessibilidade registra somente metadados de eventos disponibilizados pelo sistema. Ausência de um evento no relatório não prova que a ação não ocorreu.
+getevent pode ser bloqueado pelo firmware. Usage Stats pode omitir ou atrasar eventos. Acessibilidade registra somente metadados de eventos disponibilizados pelo sistema. Ausência de um evento no relatório não prova que a ação não ocorreu.
 
 ## Privacidade
 
@@ -64,6 +66,6 @@ Os registros são gravados no computador e no próprio Fire TV. O Lab transfere 
 
 ## Compilações e Releases
 
-Cada alteração enviada à branch `main` passa pela compilação automatizada do APK. Em caso de sucesso, o GitHub publica uma pré-release com o APK, o pacote Windows e os respectivos hashes SHA-256. Compilações de Pull Request são verificadas, mas não publicadas.
+O GitHub Actions compila o APK Android e o executável Windows, valida ambos e verifica os scripts PowerShell. Somente quando as etapas passam o GitHub publica uma pré-release com os dois aplicativos e os hashes SHA-256 registrados nas notas.
 
-As Releases são versões de laboratório, não versões estáveis do ProjectivyBridge. A compilação automática confirma que o APK foi montado e passou pelas verificações do fluxo; o funcionamento no Fire TV ainda depende de teste no aparelho.
+As Releases são versões de laboratório, não versões estáveis do ProjectivyBridge. A compilação automática confirma que os arquivos foram gerados e passaram pelas verificações do fluxo; o funcionamento no Fire TV ainda depende de teste no aparelho.

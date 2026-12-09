@@ -1,9 +1,13 @@
-﻿# ProjectivyBridge Lab 0.2.6
+﻿# ProjectivyBridge Lab 0.2.7
 # Windows PowerShell 5.1+ | Read-only ADB diagnostics. No root, no settings changes.
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
+
+# O PS2EXE fornece $ScriptRoot; na execução normal, usamos $PSScriptRoot.
+$script:AppRoot = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($script:AppRoot)) { $script:AppRoot = $ScriptRoot }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -15,10 +19,14 @@ $script:Capture = $null
 $script:ElapsedSeconds = 0
 $script:MaxCaptureSeconds = 120
 $script:DeviceMap = @{}
-$script:OutputRoot = Join-Path $PSScriptRoot 'Relatorios'
+$script:OutputRoot = Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Relatorios'
 $script:ProbePackage = 'com.projectivybridge.labprobe'
 $script:ProbeSessionId = $null
-$script:ProbeApkPath = Join-Path $PSScriptRoot 'Sonda\app\build\outputs\apk\debug\app-debug.apk'
+$script:ProbeApkPath = Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Recursos\BridgeLabProbe.apk'
+if (-not (Test-Path -LiteralPath $script:ProbeApkPath)) {
+    $localProbeApk = Join-Path $script:AppRoot 'Sonda\app\build\outputs\apk\debug\app-debug.apk'
+    if (Test-Path -LiteralPath $localProbeApk) { $script:ProbeApkPath = $localProbeApk }
+}
 if (-not (Test-Path $script:OutputRoot)) { New-Item -ItemType Directory -Path $script:OutputRoot -Force | Out-Null }
 
 function Add-UiLog {
@@ -61,7 +69,7 @@ function Find-Adb {
     }
     $candidates.Add('C:\ProjectivyBridge-Dependencias\platform-tools\adb.exe')
     $candidates.Add('C:\ProjectivyBridge-Dependencias\adb.exe')
-    $candidates.Add((Join-Path $PSScriptRoot 'platform-tools\adb.exe'))
+    $candidates.Add((Join-Path $script:AppRoot 'platform-tools\adb.exe'))
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return (Resolve-Path -LiteralPath $candidate).Path }
     }
@@ -259,7 +267,7 @@ function Install-Probe {
     try {
         $serial = Get-SelectedDevice
         if (-not (Test-Path -LiteralPath $script:ProbeApkPath)) {
-            throw "APK da sonda não encontrado. Execute Sonda\Compilar-Sonda.bat para gerar o APK. Caminho esperado: $($script:ProbeApkPath)"
+            throw "APK da sonda não encontrado. Baixe novamente o executável Windows da mesma versão ou coloque o APK em $($script:ProbeApkPath)."
         }
         Add-UiLog 'Instalando/atualizando a sonda no Fire TV...'
         $r = Invoke-AdbText -Serial $serial -Arguments @('install','-r',$script:ProbeApkPath) -TimeoutSeconds 120
@@ -376,7 +384,7 @@ function Start-Capture {
         }
         $connectionType = if ($serial -match ':\d+$') { 'ADB pela rede' } else { 'ADB USB/serial' }
         $meta = @(
-            'ProjectivyBridge Lab 0.2.6 HIBRIDO',
+            'ProjectivyBridge Lab 0.2.7 HIBRIDO',
             ('Início: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff K')),
             ('Dispositivo: dispositivo ADB selecionado #' + (($script:comboDevices.SelectedIndex + 1).ToString())),
             ('Conexão: ' + $connectionType),
@@ -540,7 +548,8 @@ function Take-StandaloneSnapshot {
 
 function Compare-BridgeReferences {
     try {
-        $ref = Join-Path $PSScriptRoot 'Referencias'
+        $ref = Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Referencias'
+        if (-not (Test-Path $ref)) { $ref = Join-Path $script:AppRoot 'Referencias' }
         $zipA = Join-Path $ref 'ProjectivyBridge-2.8.2-revisado.zip'
         $zipB = Join-Path $ref 'ProjectivyBridge-2.9.0.zip'
         if (-not (Test-Path $zipA) -or -not (Test-Path $zipB)) { throw 'Os ZIPs de referência 2.8.2 e 2.9.0 não foram encontrados em Referencias.' }
@@ -621,7 +630,7 @@ $subtitle = New-Object System.Windows.Forms.Label
 $subtitle.Text = 'Sonda Android + captura externa ADB  •  Linha do tempo  •  Diagnóstico passivo'
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(174,190,210); $subtitle.Location = New-Object System.Drawing.Point(27,57); $subtitle.Size = New-Object System.Drawing.Size(700,25)
 $version = New-Object System.Windows.Forms.Label
-$version.Text = 'v0.2.6'; $version.ForeColor = [System.Drawing.Color]::FromArgb(105,191,255); $version.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
+$version.Text = 'v0.2.7'; $version.ForeColor = [System.Drawing.Color]::FromArgb(105,191,255); $version.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
 $version.Location = New-Object System.Drawing.Point(950,26); $version.Size = New-Object System.Drawing.Size(80,25); $version.TextAlign = 'MiddleRight'
 $header.Controls.AddRange(@($title,$subtitle,$version))
 
@@ -655,7 +664,7 @@ $form.Controls.AddRange(@($btnSnapshot,$btnCompare,$btnInstallProbe,$btnOpenProb
 
 $logLabel = New-Object System.Windows.Forms.Label; $logLabel.Text = 'ATIVIDADE DO LABORATÓRIO'; $logLabel.Location = New-Object System.Drawing.Point(24,458); $logLabel.Size = New-Object System.Drawing.Size(350,22); $logLabel.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
 $script:txtLog = New-Object System.Windows.Forms.RichTextBox; $script:txtLog.Location = New-Object System.Drawing.Point(24,485); $script:txtLog.Size = New-Object System.Drawing.Size(1010,200); $script:txtLog.Anchor = 'Top,Bottom,Left,Right'; $script:txtLog.ReadOnly = $true; $script:txtLog.BackColor = [System.Drawing.Color]::FromArgb(11,16,24); $script:txtLog.ForeColor = [System.Drawing.Color]::FromArgb(206,221,238); $script:txtLog.BorderStyle = 'FixedSingle'; $script:txtLog.Font = New-Object System.Drawing.Font('Consolas', 9)
-$footer = New-Object System.Windows.Forms.Label; $footer.Text = 'Modo passivo • Sem root • Sem limpeza de RAM • A sonda é opcional • Relatórios em .\Relatorios'; $footer.Location = New-Object System.Drawing.Point(24,695); $footer.Size = New-Object System.Drawing.Size(900,20); $footer.ForeColor = [System.Drawing.Color]::FromArgb(132,149,170); $footer.Anchor = 'Bottom,Left'
+$footer = New-Object System.Windows.Forms.Label; $footer.Text = 'Modo passivo • Sem root • Sem limpeza de RAM • A sonda é opcional • Relatórios em %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios'; $footer.Location = New-Object System.Drawing.Point(24,695); $footer.Size = New-Object System.Drawing.Size(900,20); $footer.ForeColor = [System.Drawing.Color]::FromArgb(132,149,170); $footer.Anchor = 'Bottom,Left'
 $form.Controls.AddRange(@($logLabel,$script:txtLog,$footer))
 
 $script:timerCapture = New-Object System.Windows.Forms.Timer
