@@ -1,0 +1,19 @@
+# Android / Gradle
+.gradle/
+**/.gradle/
+**/build/
+Sonda/local.properties
+Sonda/compilacao-sonda.log
+*.iml
+.idea/
+
+# Arquivos gerados pelo laboratório
+Relatorios/*
+!Relatorios/.keep
+*.log
+*.tmp
+*.bak
+
+# Windows
+Thumbs.db
+Desktop.ini

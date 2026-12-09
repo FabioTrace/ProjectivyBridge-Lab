@@ -1,0 +1,24 @@
+# Histórico de versões
+
+## 0.2.6
+
+- Corrigida a validação final do APK no compilador Windows. A versão anterior podia rejeitar um APK válido por causa de um limite arbitrário de 20 KB, mesmo após o Gradle concluir `assembleDebug` com sucesso.
+- A validação passou a conferir a estrutura do arquivo e o identificador do pacote com `aapt`.
+- Incluída compilação automatizada e publicação de pré-release com o APK, o pacote Windows e hashes SHA-256.
+- Mantida a coleta passiva, sem limpeza de memória ou alterações no sistema.
+
+## 0.2.5
+
+- Preparação automática do JDK 17, Gradle 8.7 e componentes do Android SDK.
+- Correção da detecção de Java no Windows PowerShell 5.1.
+- Captura de logs e preservação dos dados de sessão quando o serviço da Sonda é recriado.
+
+## 0.2.3
+
+- Melhorias na captura de processos e erros do ADB.
+- Ajustes na leitura de eventos `getevent -lt` e compatibilidade de inicialização do serviço Android.
+
+## 0.2.0
+
+- Integração da coleta Windows + ADB com o APK de apoio Android.
+- Registro JSONL, identificadores de sessão e marcadores de relógio.

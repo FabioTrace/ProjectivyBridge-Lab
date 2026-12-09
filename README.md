@@ -32,7 +32,7 @@ O ADB continua sendo a fonte principal. A sessão externa pode ser usada mesmo q
 
 ## Sonda Android
 
-O APK compilado fica disponível na mesma Release que o pacote Windows. Para compilar localmente, execute `Sonda\Compilar-Sonda.bat`. O script prepara JDK 17, Gradle 8.7 e os componentes necessários do Android SDK no perfil do usuário, sem substituir o Java instalado no Windows.
+O APK compilado fica disponível na mesma Release que o pacote Windows. Para compilar localmente, execute `Sonda\\Compilar-Sonda.bat`. O script prepara JDK 17, Gradle 8.7 e os componentes necessários do Android SDK no perfil do usuário, sem substituir o Java instalado no Windows.
 
 Na primeira execução, o SDK Manager pode pedir que você leia e aceite as licenças do Android SDK. A compilação exige conexão com a internet para baixar ferramentas e dependências.
 
@@ -48,15 +48,15 @@ Faça pelo menos três repetições de cada cenário, sem executar limpeza de me
 4. HOME logo depois de acordar o aparelho.
 5. HOME enquanto outro aplicativo está abrindo ou fechando.
 
-Entre as repetições, espere o aparelho estabilizar. Anote qualquer diferença observada na tela. O vídeo do comportamento, quando necessário, deve ser guardado separadamente; o Lab não grava a tela.
+Anote qualquer diferença observada na tela. O vídeo do comportamento, quando necessário, deve ser guardado separadamente; o Lab não grava a tela.
 
-O roteiro completo está em [docs/PLANO-DE-TESTES.md](docs/PLANO-DE-TESTES.md).
+O roteiro completo está em [`docs/PLANO-DE-TESTES.md`](docs/PLANO-DE-TESTES.md).
 
 ## O que os dados permitem concluir
 
 Os registros podem mostrar latência, transições de atividade, processos visíveis, pressão de memória e quais eventos foram ou não expostos pelo firmware. Isoladamente, eles não provam que um processo causou uma piscada, que uma rotina liberou determinada quantidade de RAM ou que o resultado será igual em outros modelos de Fire TV.
 
-`getevent` pode ser bloqueado pelo firmware. Usage Stats pode atrasar ou omitir eventos. Acessibilidade registra somente metadados de eventos disponibilizados pelo sistema. Ausência de um evento no relatório não prova que a ação não ocorreu.
+`getevent` pode ser bloqueado pelo firmware. Usage Stats pode omitir ou atrasar eventos. Acessibilidade registra somente metadados de eventos disponibilizados pelo sistema. Ausência de um evento no relatório não prova que a ação não ocorreu.
 
 ## Privacidade
 

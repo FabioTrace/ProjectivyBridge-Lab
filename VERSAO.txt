@@ -1,0 +1,6 @@
+ProjectivyBridge Lab 0.2.6
+Windows + ADB + Android Probe APK
+Pacote Android: com.projectivybridge.labprobe
+Min API: 23 | Target API: 28 | Compile SDK: 35
+Compilação: Temurin JDK 17 + Gradle 8.7 + Android SDK Platform 35 + Build-Tools 35.0.0
+Modo: diagnóstico passivo; sem root; sem limpeza de RAM ou alterações do sistema.

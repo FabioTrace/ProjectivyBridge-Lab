@@ -1,0 +1,159 @@
+name: Compilar e validar o Lab
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Compilar APK Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o repositório
+        uses: actions/checkout@v4
+
+      - name: Extrair o código-fonte do laboratório
+        run: |
+          mkdir workspace
+          unzip -q source/ProjectivyBridge-Lab-0.2.6.zip -d workspace
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Preparar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar componentes do SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Preparar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compilar APK
+        working-directory: workspace/Sonda
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain assembleDebug 2>&1 | tee compilacao-sonda.log
+
+      - name: Conferir o APK e montar os arquivos da versão
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="workspace/Sonda/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -tq "$APK"
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='com.projectivybridge.labprobe'"
+          printf '%s\n' "$BADGING" | grep -F "sdkVersion:'23'"
+          printf '%s\n' "$BADGING" | grep -F "targetSdkVersion:'28'"
+          mkdir -p dist
+          cp "$APK" dist/BridgeLabProbe.apk
+          cp source/ProjectivyBridge-Lab-0.2.6.zip dist/ProjectivyBridge-Lab-Windows.zip
+          (
+            cd dist
+            sha256sum BridgeLabProbe.apk ProjectivyBridge-Lab-Windows.zip > SHA256SUMS.txt
+          )
+          printf 'Commit: %s\nVersão: 0.2.6\n' "$GITHUB_SHA" > dist/BUILD-INFO.txt
+
+      - name: Guardar arquivos desta compilação
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectivyBridge-Lab-${{ github.run_number }}
+          path: |
+            dist/BridgeLabProbe.apk
+            dist/ProjectivyBridge-Lab-Windows.zip
+            dist/SHA256SUMS.txt
+            dist/BUILD-INFO.txt
+            workspace/Sonda/compilacao-sonda.log
+          if-no-files-found: error
+          retention-days: 30
+
+  powershell:
+    name: Verificar scripts do Windows
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o repositório
+        uses: actions/checkout@v4
+
+      - name: Extrair o código-fonte do laboratório
+        shell: pwsh
+        run: Expand-Archive -LiteralPath 'source\ProjectivyBridge-Lab-0.2.6.zip' -DestinationPath 'workspace'
+
+      - name: Verificar sintaxe PowerShell
+        shell: pwsh
+        run: |
+          $files = @(
+            'workspace/ProjectivyBridge-Lab.ps1',
+            'workspace/Sonda/Compilar-Sonda.ps1'
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file),
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | Format-List | Out-String | Write-Error
+              throw "Erro de sintaxe em $file"
+            }
+            Write-Host "Sintaxe válida: $file"
+          }
+
+  release:
+    name: Publicar pré-release
+    needs: [android, powershell]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Baixar arquivos compilados
+        uses: actions/download-artifact@v4
+        with:
+          name: ProjectivyBridge-Lab-${{ github.run_number }}
+          path: dist
+
+      - name: Publicar Release de laboratório
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="lab-0.2.6-build-${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES=$(mktemp)
+          cat > "$NOTES" <<EOF_NOTES
+          Compilação de laboratório gerada após a validação do APK e dos scripts PowerShell.
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Execução: #${GITHUB_RUN_NUMBER}
+          - Sonda: Android APK, pacote \`com.projectivybridge.labprobe\`
+          - Compatibilidade declarada: Android API 23 ou superior; referência de teste Fire OS 7 / API 28.
+
+          Esta versão ainda precisa ser testada em um Fire TV. A compilação automática não comprova o comportamento do aparelho.
+          EOF_NOTES
+          gh release create "$TAG" \
+            dist/BridgeLabProbe.apk \
+            dist/ProjectivyBridge-Lab-Windows.zip \
+            dist/SHA256SUMS.txt \
+            dist/BUILD-INFO.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ProjectivyBridge Lab 0.2.6 — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --notes-file "$NOTES" \
+            --prerelease
