@@ -129,7 +129,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ProjectivyBridge-Lab-${{ github.run_number }}
-          path: dist
+          path: release-assets
 
       - name: Publicar Release de laboratório
         env:
@@ -150,11 +150,18 @@ jobs:
 
           Esta versão ainda precisa ser testada em um Fire TV. A compilação automática não comprova o comportamento do aparelho.
           EOF_NOTES
+          ASSET_DIR="release-assets/dist"
+          for file in BridgeLabProbe.apk ProjectivyBridge-Lab-Windows.zip SHA256SUMS.txt BUILD-INFO.txt; do
+            test -s "$ASSET_DIR/$file"
+          done
+          unzip -tq "$ASSET_DIR/BridgeLabProbe.apk"
+          (cd "$ASSET_DIR" && sha256sum -c SHA256SUMS.txt)
+
           gh release create "$TAG" \
-            dist/BridgeLabProbe.apk \
-            dist/ProjectivyBridge-Lab-Windows.zip \
-            dist/SHA256SUMS.txt \
-            dist/BUILD-INFO.txt \
+            "$ASSET_DIR/BridgeLabProbe.apk" \
+            "$ASSET_DIR/ProjectivyBridge-Lab-Windows.zip" \
+            "$ASSET_DIR/SHA256SUMS.txt" \
+            "$ASSET_DIR/BUILD-INFO.txt" \
             --repo "$GITHUB_REPOSITORY" \
             --title "ProjectivyBridge Lab 0.2.6 — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
             --notes-file "$NOTES" \
