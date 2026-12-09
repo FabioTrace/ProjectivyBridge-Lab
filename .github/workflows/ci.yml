@@ -63,7 +63,7 @@ jobs:
       - name: Guardar APK para a compilação Windows
         uses: actions/upload-artifact@v4
         with:
-          name: lab-android-\${{ github.run_number }}
+          name: lab-android-${{ github.run_number }}
           path: dist/BridgeLabProbe.apk
           if-no-files-found: error
           retention-days: 7
@@ -79,7 +79,7 @@ jobs:
       - name: Baixar APK Android desta mesma compilação
         uses: actions/download-artifact@v4
         with:
-          name: lab-android-\${{ github.run_number }}
+          name: lab-android-${{ github.run_number }}
           path: android-artifact
 
       - name: Verificar sintaxe PowerShell
@@ -180,7 +180,7 @@ jobs:
       - name: Guardar aplicativo Windows
         uses: actions/upload-artifact@v4
         with:
-          name: lab-windows-\${{ github.run_number }}
+          name: lab-windows-${{ github.run_number }}
           path: dist/ProjectivyBridge-Lab.exe
           if-no-files-found: error
           retention-days: 7
@@ -196,18 +196,18 @@ jobs:
       - name: Baixar APK Android
         uses: actions/download-artifact@v4
         with:
-          name: lab-android-\${{ github.run_number }}
+          name: lab-android-${{ github.run_number }}
           path: release-assets/android
 
       - name: Baixar aplicativo Windows
         uses: actions/download-artifact@v4
         with:
-          name: lab-windows-\${{ github.run_number }}
+          name: lab-windows-${{ github.run_number }}
           path: release-assets/windows
 
       - name: Validar os dois aplicativos e publicar pré-release
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -223,8 +223,8 @@ jobs:
 
           APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
           EXE_SHA="$(sha256sum "$EXE" | cut -d ' ' -f 1)"
-          TAG="lab-0.2.7-build-\${GITHUB_RUN_NUMBER}"
-          SHORT_SHA="\${GITHUB_SHA:0:7}"
+          TAG="lab-0.2.7-build-${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           NOTES=$(mktemp)
           cat > "$NOTES" <<EOF_NOTES
           ProjectivyBridge Lab 0.2.7 — dois aplicativos prontos para uso.
@@ -234,11 +234,11 @@ jobs:
           - BridgeLabProbe.apk: sonda Android para instalação manual.
 
           Integridade SHA-256:
-          - Windows EXE: \${EXE_SHA}
-          - Android APK: \${APK_SHA}
+          - Windows EXE: ${EXE_SHA}
+          - Android APK: ${APK_SHA}
 
-          Commit: \${GITHUB_SHA}
-          Execução: #\${GITHUB_RUN_NUMBER}
+          Commit: ${GITHUB_SHA}
+          Execução: #${GITHUB_RUN_NUMBER}
 
           O build automático valida os arquivos e a estrutura do APK. A operação real ainda precisa ser testada no Windows e no Fire TV.
           EOF_NOTES
@@ -247,6 +247,6 @@ jobs:
             "$EXE" \
             "$APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ProjectivyBridge Lab 0.2.7 — build \${GITHUB_RUN_NUMBER} (\${SHORT_SHA})" \
+            --title "ProjectivyBridge Lab 0.2.7 — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
             --notes-file "$NOTES" \
             --prerelease
