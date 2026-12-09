@@ -1,0 +1,5 @@
+{
+  "name": "ProjectivyBridge Lab",
+  "description": "Laboratório de diagnóstico passivo para Fire TV: analisador de sessões HOME, telemetria da Sonda Android, comparação de versões do ProjectivyBridge e roteiro de testes.",
+  "requestFramePermissions": []
+}

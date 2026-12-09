@@ -1,0 +1,813 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import AdmZip from 'adm-zip';
+import { createTwoFilesPatch } from 'diff';
+import { createServer as createViteServer } from 'vite';
+import type {
+  ClockSyncEntry,
+  CompareFileEntry,
+  DecodedHomeEvent,
+  EventMarkerEntry,
+  ProbeEventRow,
+  SessionAnalysisResult,
+  TimelineItem,
+} from './src/types.ts';
+
+const ROOT_DIR = process.cwd();
+const PORT = 3000;
+const PRIORITY_JAVA_FILES = new Set([
+  'Guard.java',
+  'RamGuardian.java',
+  'ManagerActivity.java',
+  'HomeLaunchPolicy.java',
+  'AlarmTuning.java',
+  'AlarmConfig.java',
+]);
+
+function readFileSafe(relPath: string): string {
+  const full = path.join(ROOT_DIR, relPath);
+  if (!fs.existsSync(full)) return '';
+  return fs.readFileSync(full, 'utf-8');
+}
+
+function checkAdbBinary(): boolean {
+  try {
+    execFileSync('which', ['adb'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sha256(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex').toUpperCase();
+}
+
+function normalizeZipEntries(zipPath: string, stripTopIfSrcInside: boolean): Map<string, Buffer> {
+  const zip = new AdmZip(zipPath);
+  const entries = zip.getEntries().filter((e) => !e.isDirectory);
+  let prefix = '';
+
+  if (stripTopIfSrcInside) {
+    const hasTopSrc = entries.some((e) => e.entryName.startsWith('src/'));
+    if (!hasTopSrc) {
+      const candidatePrefixes = new Set<string>();
+      for (const e of entries) {
+        const parts = e.entryName.split('/');
+        if (parts.length > 2 && parts[1] === 'src') {
+          candidatePrefixes.add(parts[0] + '/');
+        }
+      }
+      if (candidatePrefixes.size === 1) {
+        prefix = Array.from(candidatePrefixes)[0];
+      }
+    }
+  }
+
+  const map = new Map<string, Buffer>();
+  for (const entry of entries) {
+    let rel = entry.entryName.replace(/\\/g, '/');
+    if (prefix && rel.startsWith(prefix)) {
+      rel = rel.slice(prefix.length);
+    }
+    if (!rel) continue;
+    map.set(rel, entry.getData());
+  }
+  return map;
+}
+
+function buildComparisonData() {
+  const zipAPath = path.join(ROOT_DIR, 'Referencias', 'ProjectivyBridge-2.8.2-revisado.zip');
+  const zipBPath = path.join(ROOT_DIR, 'Referencias', 'ProjectivyBridge-2.9.0.zip');
+
+  if (!fs.existsSync(zipAPath) || !fs.existsSync(zipBPath)) {
+    throw new Error('Os ZIPs de referência 2.8.2 e 2.9.0 não foram encontrados em Referencias.');
+  }
+
+  const mapA = normalizeZipEntries(zipAPath, true);
+  const mapB = normalizeZipEntries(zipBPath, true);
+  const allPaths = Array.from(new Set([...mapA.keys(), ...mapB.keys()])).sort();
+
+  const files: CompareFileEntry[] = [];
+  const changedLines: string[] = [];
+
+  for (const relPath of allPaths) {
+    const bufA = mapA.get(relPath);
+    const bufB = mapB.get(relPath);
+    const baseName = path.basename(relPath);
+    const isPriorityJava = PRIORITY_JAVA_FILES.has(baseName);
+
+    if (!bufA && bufB) {
+      const hashB = sha256(bufB);
+      files.push({ relPath, status: 'ADICIONADO', hashB, sizeB: bufB.length, isPriorityJava });
+      changedLines.push(`ADICIONADO: ${relPath}`);
+    } else if (bufA && !bufB) {
+      const hashA = sha256(bufA);
+      files.push({ relPath, status: 'REMOVIDO', hashA, sizeA: bufA.length, isPriorityJava });
+      changedLines.push(`REMOVIDO: ${relPath}`);
+    } else if (bufA && bufB) {
+      const hashA = sha256(bufA);
+      const hashB = sha256(bufB);
+      if (hashA !== hashB) {
+        files.push({
+          relPath,
+          status: 'ALTERADO',
+          hashA,
+          hashB,
+          sizeA: bufA.length,
+          sizeB: bufB.length,
+          isPriorityJava,
+        });
+        changedLines.push(`ALTERADO: ${relPath}`);
+      } else {
+        files.push({
+          relPath,
+          status: 'IGUAL',
+          hashA,
+          hashB,
+          sizeA: bufA.length,
+          sizeB: bufB.length,
+          isPriorityJava,
+        });
+      }
+    }
+  }
+
+  const summaryText = [
+    'COMPARAÇÃO ESTÁTICA DAS REFERÊNCIAS',
+    'Base A: ProjectivyBridge 2.8.2 revisado',
+    'Base B: ProjectivyBridge 2.9.0',
+    `Arquivos 2.8.2: ${mapA.size}`,
+    `Arquivos 2.9.0: ${mapB.size}`,
+    `Arquivos diferentes/adicionados/removidos: ${changedLines.length}`,
+    '',
+    'LISTA DE DIFERENÇAS',
+    ...changedLines,
+    '',
+    'NOTAS',
+    'Esta comparação usa hashes SHA-256 dos arquivos extraídos. Os arquivos originais em Referencias permanecem intactos para auditoria.',
+    'Para diferenças linha a linha, selecione qualquer arquivo alterado na lista ao lado.',
+  ].join('\n');
+
+  return {
+    mapA,
+    mapB,
+    response: {
+      baseA: 'ProjectivyBridge 2.8.2 revisado',
+      baseB: 'ProjectivyBridge 2.9.0',
+      countA: mapA.size,
+      countB: mapB.size,
+      changedCount: changedLines.length,
+      summaryText,
+      files,
+    },
+  };
+}
+
+interface RawSessionInputs {
+  sessionName?: string;
+  getevent?: string;
+  geteventErr?: string;
+  logcat?: string;
+  logcatErr?: string;
+  probeJsonl?: string;
+  clockSyncJsonl?: string;
+  eventMarkersJsonl?: string;
+  sessionInfo?: string;
+  discoveredFiles?: string[];
+  isSample?: boolean;
+}
+
+function csvEscape(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  const s = String(val);
+  if (s.includes('"') || s.includes(',') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
+  const getText = input.getevent || '';
+  const logText = input.logcat || '';
+  const getErr = input.geteventErr || '';
+  const probeText = input.probeJsonl || '';
+  const clockText = input.clockSyncJsonl || '';
+  const markersText = input.eventMarkersJsonl || '';
+
+  const getRawLines = getText.split(/\r?\n/);
+  const logRawLines = logText.split(/\r?\n/);
+
+  const getLines = getRawLines.filter((line) =>
+    /(?:KEY_HOME|KEYCODE_HOME|EV_KEY.*(?:0066|HOME)|\bHOME\b)/i.test(line)
+  );
+  const logLines = logRawLines.filter((line) =>
+    /(?:KEYCODE_HOME|KEY_HOME|ActivityTaskManager|WindowManager|Displayed |START u\d|ResumedActivity|mCurrentFocus|InputDispatcher|PhoneWindowManager)/i.test(
+      line
+    )
+  );
+
+  const decodedHome: DecodedHomeEvent[] = [];
+  const evRegex = /^\s*\[\s*([0-9.]+)\]\s+(?:\S+:\s*)?EV_KEY\s+(\S+)\s+(\S+)/;
+  for (const line of getRawLines) {
+    const m = evRegex.exec(line);
+    if (!m) continue;
+    const [, ts, code, value] = m;
+    const isHome = /^(?:KEY_HOME|0*66|0x0*66)$/i.test(code);
+    if (!isHome) continue;
+    let action = `VALOR=${value}`;
+    if (/^(?:1|00000001|DOWN)$/i.test(value)) action = 'DOWN';
+    else if (/^(?:0|00000000|UP)$/i.test(value)) action = 'UP';
+    else if (/^(?:2|00000002|REPEAT)$/i.test(value)) action = 'REPEAT';
+    decodedHome.push({ timestamp: ts, code, action, raw: line });
+  }
+
+  let permissionsStatus = 'getevent sem saída detectável';
+  if (/(?:permission denied|access denied|operation not permitted)/i.test(getErr)) {
+    permissionsStatus = 'getevent bloqueado por permissão';
+  } else if (getText.length > 0) {
+    permissionsStatus = 'getevent produziu dados (verificar conteúdo)';
+  }
+
+  let homeFinding =
+    'Nenhuma linha HOME foi reconhecida automaticamente. A captura pode não ter exposto o evento ou o código pode depender do keylayout.';
+  if (decodedHome.length > 0) {
+    homeFinding =
+      'Eventos EV_KEY candidatos a HOME foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.';
+  } else if (getLines.length > 0) {
+    homeFinding =
+      'Linhas candidatas HOME foram encontradas, mas não foi possível decodificar uma sequência DOWN/UP com segurança.';
+  } else if (permissionsStatus.includes('bloqueado')) {
+    homeFinding =
+      'Não foi possível ler os eventos brutos: permissão negada. Isso não prova que o controle não enviou HOME.';
+  }
+
+  const probeRows: ProbeEventRow[] = [];
+  for (const line of probeText.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const o = JSON.parse(line);
+      const d = (o.data || {}) as Record<string, unknown>;
+      probeRows.push({
+        wall_time_ms: Number(o.wall_time_ms || 0),
+        elapsed_realtime_ms: Number(o.elapsed_realtime_ms || 0),
+        source: String(o.source || 'android_probe'),
+        type: String(o.type || ''),
+        package_name: d.package ? String(d.package) : undefined,
+        class_name: d.class ? String(d.class) : undefined,
+        event_type: d.event_type !== undefined ? Number(d.event_type) : undefined,
+        avail_mem_bytes: d.avail_mem_bytes !== undefined ? Number(d.avail_mem_bytes) : undefined,
+        total_mem_bytes: d.total_mem_bytes !== undefined ? Number(d.total_mem_bytes) : undefined,
+        probe_pss_kb: d.probe_pss_kb !== undefined ? Number(d.probe_pss_kb) : undefined,
+        low_memory: d.low_memory !== undefined ? Boolean(d.low_memory) : undefined,
+        device_uptime_ms: d.device_uptime_ms !== undefined ? Number(d.device_uptime_ms) : undefined,
+        rawData: d,
+      });
+    } catch {
+      // Ignore malformed line
+    }
+  }
+
+  const clockSyncs: ClockSyncEntry[] = [];
+  for (const line of clockText.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      clockSyncs.push(JSON.parse(line));
+    } catch {
+      // Ignore
+    }
+  }
+
+  const eventMarkers: EventMarkerEntry[] = [];
+  for (const line of markersText.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      eventMarkers.push(JSON.parse(line));
+    } catch {
+      // Ignore
+    }
+  }
+
+  const memCount = probeRows.filter((r) => r.type === 'memory_sample').length;
+  const accCount = probeRows.filter((r) => r.type === 'accessibility_event').length;
+  const usageCount = probeRows.filter((r) => r.type === 'usage_event').length;
+
+  const probeCsvHeader =
+    'wall_time_ms,elapsed_realtime_ms,source,type,package,class,event_type,avail_mem_bytes,total_mem_bytes,probe_pss_kb,low_memory';
+  const probeCsvLines = probeRows.map((r) =>
+    [
+      r.wall_time_ms,
+      r.elapsed_realtime_ms,
+      csvEscape(r.source),
+      csvEscape(r.type),
+      csvEscape(r.package_name),
+      csvEscape(r.class_name),
+      r.event_type ?? '',
+      r.avail_mem_bytes ?? '',
+      r.total_mem_bytes ?? '',
+      r.probe_pss_kb ?? '',
+      r.low_memory ?? '',
+    ].join(',')
+  );
+  const probeEventsCsv = probeRows.length > 0 ? [probeCsvHeader, ...probeCsvLines].join('\n') : '';
+
+  const sondaResumoTxt =
+    probeRows.length > 0
+      ? [
+          'SONDA INTERNA — RESUMO',
+          `Linhas válidas: ${probeRows.length}`,
+          `Amostras de memória: ${memCount}`,
+          `Eventos de acessibilidade/janela: ${accCount}`,
+          `Eventos UsageStats: ${usageCount}`,
+          '',
+          'Observação: eventos de acessibilidade dependem da ativação manual do serviço; UsageStats depende da autorização do usuário. Nenhum deles representa interceptação garantida do botão HOME.',
+        ].join('\n')
+      : '';
+
+  const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  const relatorioTxt = [
+    'PROJECTIVYBRIDGE LAB — RELATÓRIO DE CAPTURA HOME',
+    `Gerado: ${nowIso}`,
+    '',
+    'RESULTADO DA COLETA',
+    `- getevent: ${permissionsStatus}`,
+    `- Linhas HOME candidatas em getevent: ${getLines.length}`,
+    `- Eventos DOWN/UP/REPEAT decodificados como possível HOME: ${decodedHome.length}`,
+    `- Linhas relevantes em logcat: ${logLines.length}`,
+    `- Registros válidos da Sonda APK: ${probeRows.length} (memória=${memCount}, acessibilidade=${accCount}, usage=${usageCount})`,
+    '',
+    'INTERPRETAÇÃO INICIAL',
+    `- ${homeFinding}`,
+    '- logcat e dumpsys ajudam a reconstruir mudanças de atividade/janela, mas não garantem registrar cada evento HOME interno.',
+    '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel, quando acessível, pode mostrar um código Linux diferente e depende do mapeamento .kl.',
+    '- Ausência de registro não equivale à ausência do pressionamento. Verifique permissões, dispositivo de entrada e keylayout.',
+    '',
+    'IMPORTANTE',
+    'Este relatório é diagnóstico preliminar. Não atribui causalidade nem declara que a Amazon apareceu sem evidência temporal suficiente.',
+  ].join('\n');
+
+  const homeEventDecodeTxt = decodedHome
+    .map((d) => `${d.timestamp} | ${d.code} | ${d.action} | ${d.raw}`)
+    .join('\n');
+
+  // Build unified approximate timeline
+  const timeline: TimelineItem[] = [];
+  const baseHostMs =
+    clockSyncs[0]?.host_midpoint_utc_ms ||
+    probeRows[0]?.wall_time_ms ||
+    eventMarkers[0]?.host_midpoint_utc_ms ||
+    0;
+
+  let baseUptimeSec = 0;
+  if (clockSyncs[0]?.device_proc_uptime) {
+    const firstNum = parseFloat(clockSyncs[0].device_proc_uptime.split(/\s+/)[0]);
+    if (!Number.isNaN(firstNum)) baseUptimeSec = firstNum;
+  }
+
+  clockSyncs.forEach((c, idx) => {
+    timeline.push({
+      id: `sync-${idx}`,
+      orderMs: c.host_midpoint_utc_ms,
+      displayTime: new Date(c.host_midpoint_utc_ms).toISOString().slice(11, 23),
+      source: 'sync',
+      category: 'clock-sync',
+      summary: `Marcador de relógio: ${c.marker}`,
+      detail: `uptime=${c.device_proc_uptime} | midpoint=${c.host_midpoint_utc_ms}`,
+    });
+  });
+
+  eventMarkers.forEach((m, idx) => {
+    timeline.push({
+      id: `marker-${idx}`,
+      orderMs: m.host_midpoint_utc_ms,
+      displayTime: new Date(m.host_midpoint_utc_ms).toISOString().slice(11, 23),
+      source: 'marker',
+      category: 'Observação manual',
+      summary: m.label,
+      detail: `uptime=${m.device_proc_uptime}`,
+    });
+  });
+
+  probeRows.forEach((r, idx) => {
+    let summary = r.type;
+    let detail = '';
+    if (r.type === 'memory_sample') {
+      const availMb = r.avail_mem_bytes ? (r.avail_mem_bytes / (1024 * 1024)).toFixed(1) : '?';
+      const totalMb = r.total_mem_bytes ? (r.total_mem_bytes / (1024 * 1024)).toFixed(0) : '?';
+      summary = `Memória disponível: ${availMb} MB / ${totalMb} MB (PSS Sonda: ${r.probe_pss_kb ?? '?'} KB)`;
+      detail = r.low_memory ? 'low_memory=true' : 'low_memory=false';
+    } else if (r.type === 'usage_event' || r.type === 'accessibility_event') {
+      summary = `${r.package_name || '?'} (${r.class_name || '-'})`;
+      detail = `event_type=${r.event_type ?? '-'}`;
+    } else {
+      detail = JSON.stringify(r.rawData || {});
+    }
+    timeline.push({
+      id: `probe-${idx}`,
+      orderMs: r.wall_time_ms,
+      displayTime: r.wall_time_ms ? new Date(r.wall_time_ms).toISOString().slice(11, 23) : `${r.elapsed_realtime_ms}ms`,
+      source: 'probe',
+      category: r.type,
+      summary,
+      detail,
+    });
+  });
+
+  decodedHome.forEach((d, idx) => {
+    const tsNum = parseFloat(d.timestamp);
+    const approxMs =
+      baseHostMs && baseUptimeSec
+        ? Math.round(baseHostMs + (tsNum - baseUptimeSec) * 1000)
+        : Math.round(tsNum * 1000);
+    timeline.push({
+      id: `get-${idx}`,
+      orderMs: approxMs,
+      displayTime: `[${d.timestamp}s]`,
+      source: 'getevent',
+      category: `EV_KEY ${d.action}`,
+      summary: `${d.code} -> ${d.action}`,
+      detail: d.raw,
+    });
+  });
+
+  logLines.slice(0, 120).forEach((line, idx) => {
+    const monoMatch = /^\s*([0-9]+\.[0-9]+)\s+/.exec(line);
+    let orderMs = idx;
+    let displayTime = `log #${idx + 1}`;
+    if (monoMatch) {
+      const sec = parseFloat(monoMatch[1]);
+      displayTime = `[${sec.toFixed(3)}s]`;
+      orderMs =
+        baseHostMs && baseUptimeSec
+          ? Math.round(baseHostMs + (sec - baseUptimeSec) * 1000)
+          : Math.round(sec * 1000);
+    }
+    timeline.push({
+      id: `log-${idx}`,
+      orderMs,
+      displayTime,
+      source: 'logcat',
+      category: 'logcat',
+      summary: line.trim().slice(0, 180),
+      detail: line,
+    });
+  });
+
+  timeline.sort((a, b) => a.orderMs - b.orderMs);
+
+  return {
+    sessionName: input.sessionName || 'Sessão analisada',
+    isSample: input.isSample,
+    permissionsStatus,
+    homeFinding,
+    getLinesCount: getLines.length,
+    decodedHomeCount: decodedHome.length,
+    logLinesCount: logLines.length,
+    probeRowsCount: probeRows.length,
+    probeMemoryCount: memCount,
+    probeAccessibilityCount: accCount,
+    probeUsageCount: usageCount,
+    decodedHome,
+    getLines,
+    logLines,
+    probeRows,
+    clockSyncs,
+    eventMarkers,
+    timeline,
+    artifacts: {
+      relatorioTxt,
+      sondaResumoTxt,
+      homeEventsExtractTxt: getLines.join('\n'),
+      homeEventDecodeTxt,
+      focusEventsExtractTxt: logLines.join('\n'),
+      probeEventsCsv,
+    },
+    discoveredFiles: input.discoveredFiles || [],
+  };
+}
+
+function getSampleFixtureInputs(): RawSessionInputs {
+  const baseWall = 1765320000000;
+  const baseUptime = 4120.5;
+  return {
+    sessionName: 'EXEMPLO_HOME_20261209 (dados ilustrativos de teste)',
+    isSample: true,
+    sessionInfo:
+      'ProjectivyBridge Lab 0.2.7 HIBRIDO\nModo: coleta passiva (exemplo de fixture para demonstração do analisador)',
+    clockSyncJsonl: [
+      JSON.stringify({
+        marker: 'session_start',
+        host_utc_before_ms: baseWall - 12,
+        device_proc_uptime: `${baseUptime.toFixed(2)} 7890.11`,
+        host_utc_after_ms: baseWall + 12,
+        host_midpoint_utc_ms: baseWall,
+      }),
+      JSON.stringify({
+        marker: 'session_end',
+        host_utc_before_ms: baseWall + 14988,
+        device_proc_uptime: `${(baseUptime + 15).toFixed(2)} 7915.40`,
+        host_utc_after_ms: baseWall + 15012,
+        host_midpoint_utc_ms: baseWall + 15000,
+      }),
+    ].join('\n'),
+    eventMarkersJsonl: [
+      JSON.stringify({
+        label: 'HOME pressionado (1x com YouTube aberto)',
+        host_utc_before_ms: baseWall + 4100,
+        device_proc_uptime: `${(baseUptime + 4.1).toFixed(2)} 7898.20`,
+        host_utc_after_ms: baseWall + 4124,
+        host_midpoint_utc_ms: baseWall + 4112,
+      }),
+      JSON.stringify({
+        label: 'Projectivy exibido em primeiro plano',
+        host_utc_before_ms: baseWall + 4680,
+        device_proc_uptime: `${(baseUptime + 4.68).toFixed(2)} 7899.01`,
+        host_utc_after_ms: baseWall + 4700,
+        host_midpoint_utc_ms: baseWall + 4690,
+      }),
+    ].join('\n'),
+    getevent: [
+      `[    ${(baseUptime + 4.105).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOME             DOWN`,
+      `[    ${(baseUptime + 4.105).toFixed(6)}] /dev/input/event2: EV_SYN       SYN_REPORT           00000000`,
+      `[    ${(baseUptime + 4.198).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOME             UP`,
+      `[    ${(baseUptime + 4.198).toFixed(6)}] /dev/input/event2: EV_SYN       SYN_REPORT           00000000`,
+    ].join('\n'),
+    logcat: [
+      `    ${(baseUptime + 4.112).toFixed(3)}  1245  1310 I InputDispatcher: Delivering key KEYCODE_HOME action=0`,
+      `    ${(baseUptime + 4.205).toFixed(3)}  1245  1310 I PhoneWindowManager: InterceptKeyTq keycode=KEYCODE_HOME down=false`,
+      `    ${(baseUptime + 4.240).toFixed(3)}  1245  1412 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10200000 cmp=com.spocky.projengmenu/.ui.home.MainActivity}`,
+      `    ${(baseUptime + 4.492).toFixed(3)}  1245  1289 I WindowManager: mCurrentFocus=Window{a8c21d u0 com.spocky.projengmenu/com.spocky.projengmenu.ui.home.MainActivity}`,
+      `    ${(baseUptime + 4.530).toFixed(3)}  1245  1298 I ActivityTaskManager: Displayed com.spocky.projengmenu/.ui.home.MainActivity: +288ms`,
+    ].join('\n'),
+    probeJsonl: [
+      JSON.stringify({
+        wall_time_ms: baseWall + 500,
+        elapsed_realtime_ms: 4121000,
+        session_id: 'EXEMPLO_HOME',
+        source: 'android_probe',
+        type: 'service_started',
+        data: { api: 28 },
+      }),
+      JSON.stringify({
+        wall_time_ms: baseWall + 2000,
+        elapsed_realtime_ms: 4122500,
+        session_id: 'EXEMPLO_HOME',
+        source: 'android_probe',
+        type: 'memory_sample',
+        data: {
+          avail_mem_bytes: 412000000,
+          total_mem_bytes: 1024000000,
+          low_memory: false,
+          probe_pss_kb: 8420,
+          device_uptime_ms: Math.round((baseUptime + 2.0) * 1000),
+        },
+      }),
+      JSON.stringify({
+        wall_time_ms: baseWall + 4250,
+        elapsed_realtime_ms: 4124750,
+        session_id: 'EXEMPLO_HOME',
+        source: 'android_probe',
+        type: 'usage_event',
+        data: {
+          package: 'com.spocky.projengmenu',
+          class: 'com.spocky.projengmenu.ui.home.MainActivity',
+          event_type: 1,
+          event_time_ms: baseWall + 4250,
+        },
+      }),
+      JSON.stringify({
+        wall_time_ms: baseWall + 4540,
+        elapsed_realtime_ms: 4125040,
+        session_id: 'EXEMPLO_HOME',
+        source: 'android_probe',
+        type: 'accessibility_event',
+        data: {
+          package: 'com.spocky.projengmenu',
+          class: 'com.spocky.projengmenu.ui.home.MainActivity',
+          event_type: 32,
+          window_id: 42,
+        },
+      }),
+      JSON.stringify({
+        wall_time_ms: baseWall + 6000,
+        elapsed_realtime_ms: 4126500,
+        session_id: 'EXEMPLO_HOME',
+        source: 'android_probe',
+        type: 'memory_sample',
+        data: {
+          avail_mem_bytes: 429000000,
+          total_mem_bytes: 1024000000,
+          low_memory: false,
+          probe_pss_kb: 8510,
+          device_uptime_ms: Math.round((baseUptime + 6.0) * 1000),
+        },
+      }),
+    ].join('\n'),
+    discoveredFiles: [
+      'session-info.txt',
+      'clock-sync.jsonl',
+      'event-markers.jsonl',
+      'getevent-live.txt',
+      'logcat-live.txt',
+      'probe-internal.jsonl',
+    ],
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/info', (_req, res) => {
+    const versionTxt = readFileSafe('VERSAO.txt');
+    const lines = versionTxt.split(/\r?\n/).filter((l) => l.trim());
+    const gradle = readFileSafe('Sonda/app/build.gradle');
+    const versionMatch = /versionName\s+'([^']+)'/.exec(gradle);
+    const minMatch = /minSdk\s+(\d+)/.exec(gradle);
+    const targetMatch = /targetSdk\s+(\d+)/.exec(gradle);
+    const compileMatch = /compileSdk\s+(\d+)/.exec(gradle);
+
+    res.json({
+      version: versionMatch ? versionMatch[1] : '0.2.7',
+      versionDetails: lines,
+      probePackage: 'com.projectivybridge.labprobe',
+      probeVersionName: versionMatch ? versionMatch[1] : '0.2.7',
+      minSdk: minMatch ? Number(minMatch[1]) : 23,
+      targetSdk: targetMatch ? Number(targetMatch[1]) : 28,
+      compileSdk: compileMatch ? Number(compileMatch[1]) : 35,
+      adbAvailable: checkAdbBinary(),
+      runtimeMode: 'Web Lab (Node.js + Express) — análise de capturas, comparação estática e roteiro de testes',
+    });
+  });
+
+  app.get('/api/docs', (_req, res) => {
+    const docs = [
+      { id: 'readme', title: 'Visão Geral (README.md)', path: 'README.md', content: readFileSafe('README.md') },
+      {
+        id: 'plano',
+        title: 'Plano de Testes (PLANO-DE-TESTES.md)',
+        path: 'docs/PLANO-DE-TESTES.md',
+        content: readFileSafe('docs/PLANO-DE-TESTES.md'),
+      },
+      {
+        id: 'arquitetura',
+        title: 'Arquitetura Híbrida (ARQUITETURA-HIBRIDA.md)',
+        path: 'docs/ARQUITETURA-HIBRIDA.md',
+        content: readFileSafe('docs/ARQUITETURA-HIBRIDA.md'),
+      },
+      {
+        id: 'validacao',
+        title: 'Validação e Limitações (VALIDACAO-E-LIMITACOES.md)',
+        path: 'docs/VALIDACAO-E-LIMITACOES.md',
+        content: readFileSafe('docs/VALIDACAO-E-LIMITACOES.md'),
+      },
+      {
+        id: 'changelog',
+        title: 'Histórico de Versões (CHANGELOG.md)',
+        path: 'CHANGELOG.md',
+        content: readFileSafe('CHANGELOG.md'),
+      },
+    ];
+    res.json(docs);
+  });
+
+  app.get('/api/sonda-sources', (_req, res) => {
+    const specs = [
+      { name: 'MainActivity.java', path: 'Sonda/app/src/main/java/com/projectivybridge/labprobe/MainActivity.java', language: 'java' },
+      { name: 'ProbeService.java', path: 'Sonda/app/src/main/java/com/projectivybridge/labprobe/ProbeService.java', language: 'java' },
+      {
+        name: 'ProbeAccessibilityService.java',
+        path: 'Sonda/app/src/main/java/com/projectivybridge/labprobe/ProbeAccessibilityService.java',
+        language: 'java',
+      },
+      { name: 'ProbeLog.java', path: 'Sonda/app/src/main/java/com/projectivybridge/labprobe/ProbeLog.java', language: 'java' },
+      { name: 'AndroidManifest.xml', path: 'Sonda/app/src/main/AndroidManifest.xml', language: 'xml' },
+      { name: 'probe_accessibility.xml', path: 'Sonda/app/src/main/res/xml/probe_accessibility.xml', language: 'xml' },
+      { name: 'app/build.gradle', path: 'Sonda/app/build.gradle', language: 'gradle' },
+    ];
+    res.json(specs.map((s) => ({ ...s, content: readFileSafe(s.path) })));
+  });
+
+  app.get('/api/compare', (_req, res) => {
+    try {
+      const { response } = buildComparisonData();
+      res.json(response);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao comparar referências.' });
+    }
+  });
+
+  app.get('/api/compare/diff', (req, res) => {
+    try {
+      const relPath = String(req.query.path || '');
+      if (!relPath) {
+        res.status(400).json({ error: 'Parâmetro path obrigatório.' });
+        return;
+      }
+      const { mapA, mapB } = buildComparisonData();
+      const bufA = mapA.get(relPath);
+      const bufB = mapB.get(relPath);
+      if (!bufA && !bufB) {
+        res.status(404).json({ error: 'Arquivo não encontrado nos ZIPs de referência.' });
+        return;
+      }
+      const contentA = bufA ? bufA.toString('utf-8') : '';
+      const contentB = bufB ? bufB.toString('utf-8') : '';
+      const status = !bufA ? 'ADICIONADO' : !bufB ? 'REMOVIDO' : sha256(bufA) !== sha256(bufB) ? 'ALTERADO' : 'IGUAL';
+      const patch = createTwoFilesPatch(`2.8.2/${relPath}`, `2.9.0/${relPath}`, contentA, contentB);
+      res.json({ relPath, status, patch, contentA, contentB });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao gerar diff.' });
+    }
+  });
+
+  app.get('/api/sample-session', (_req, res) => {
+    res.json(analyzeSessionInputs(getSampleFixtureInputs()));
+  });
+
+  app.post('/api/analyze-session', (req, res) => {
+    try {
+      const body = req.body || {};
+      if (typeof body.zipBase64 === 'string' && body.zipBase64.length > 0) {
+        const buf = Buffer.from(body.zipBase64, 'base64');
+        const zip = new AdmZip(buf);
+        const entries = zip.getEntries().filter((e) => !e.isDirectory);
+        const byName = new Map<string, string>();
+        const discovered: string[] = [];
+        for (const e of entries) {
+          const base = path.basename(e.entryName);
+          discovered.push(e.entryName);
+          if (
+            [
+              'getevent-live.txt',
+              'getevent-stderr.txt',
+              'logcat-live.txt',
+              'logcat-stderr.txt',
+              'probe-internal.jsonl',
+              'clock-sync.jsonl',
+              'event-markers.jsonl',
+              'session-info.txt',
+            ].includes(base)
+          ) {
+            byName.set(base, e.getData().toString('utf-8'));
+          }
+        }
+        const result = analyzeSessionInputs({
+          sessionName: body.sessionName || 'Sessão ZIP importada',
+          getevent: byName.get('getevent-live.txt'),
+          geteventErr: byName.get('getevent-stderr.txt'),
+          logcat: byName.get('logcat-live.txt'),
+          logcatErr: byName.get('logcat-stderr.txt'),
+          probeJsonl: byName.get('probe-internal.jsonl'),
+          clockSyncJsonl: byName.get('clock-sync.jsonl'),
+          eventMarkersJsonl: byName.get('event-markers.jsonl'),
+          sessionInfo: byName.get('session-info.txt'),
+          discoveredFiles: discovered,
+        });
+        res.json(result);
+        return;
+      }
+
+      const result = analyzeSessionInputs({
+        sessionName: body.sessionName || 'Sessão manual',
+        getevent: body.getevent,
+        geteventErr: body.geteventErr,
+        logcat: body.logcat,
+        logcatErr: body.logcatErr,
+        probeJsonl: body.probeJsonl,
+        clockSyncJsonl: body.clockSyncJsonl,
+        eventMarkersJsonl: body.eventMarkersJsonl,
+        discoveredFiles: body.discoveredFiles || [],
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Falha ao processar sessão.' });
+    }
+  });
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.join(ROOT_DIR, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ProjectivyBridge Lab running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
