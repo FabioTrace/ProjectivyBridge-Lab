@@ -68,8 +68,8 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#334155] bg-[#111926] px-4 py-3">
         <div className="text-xs text-[#cbd5e1]">
-          <strong className="text-[#fbbf24]">Apenas para testes visuais:</strong> esta aba reproduz o visual das interfaces Windows
-          e Android TV. Capturas ADB reais e instalação do APK são feitas pelo <code className="text-[#38bdf8]">ProjectivyBridge-Lab-{ver}.exe</code>.
+          <strong className="text-[#fbbf24]">Apenas para testes visuais:</strong> esta aba exibe a prévia das UIs Windows e Android TV
+          e o código da Sonda. Para capturar dados reais pelo navegador, use a aba <strong className="text-[#38bdf8]">Captura ADB</strong>.
         </div>
         <div className="flex gap-1 rounded-md border border-[#1e293b] bg-[#080d14] p-1">
           <button

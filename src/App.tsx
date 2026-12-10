@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, BookOpen, GitCompare, Monitor, Upload } from 'lucide-react';
+import { Activity, BookOpen, GitCompare, Monitor, Radio, Upload } from 'lucide-react';
 import { SessionAnalyzerTab } from './components/SessionAnalyzerTab.tsx';
 import { CompareVersionsTab } from './components/CompareVersionsTab.tsx';
 import { TestPlanDocsTab } from './components/TestPlanDocsTab.tsx';
 import { VisualPreviewTab } from './components/VisualPreviewTab.tsx';
+import { LiveCaptureTab } from './components/LiveCaptureTab.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type { LabInfo, SessionAnalysisResult } from './types.ts';
 
-type WorkspaceId = 'analyzer' | 'compare' | 'docs' | 'preview';
+type WorkspaceId = 'capture' | 'analyzer' | 'compare' | 'docs' | 'preview';
 
 const WORKSPACES: Array<{ id: WorkspaceId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'capture', label: 'Captura ADB', icon: Radio },
   { id: 'analyzer', label: 'Analisador', icon: Activity },
   { id: 'compare', label: 'Comparar 2.8.2 × 2.9.0', icon: GitCompare },
   { id: 'docs', label: 'Roteiro e Docs', icon: BookOpen },
@@ -16,7 +20,7 @@ const WORKSPACES: Array<{ id: WorkspaceId; label: string; icon: React.ComponentT
 ];
 
 export function App() {
-  const [workspace, setWorkspace] = useState<WorkspaceId>('analyzer');
+  const [workspace, setWorkspace] = useState<WorkspaceId>('capture');
   const [labInfo, setLabInfo] = useState<LabInfo | null>(null);
   const [analysis, setAnalysis] = useState<SessionAnalysisResult | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
@@ -27,7 +31,7 @@ export function App() {
         const resp = await fetch('/api/info');
         if (resp.ok) setLabInfo(await resp.json());
       } catch {
-        // Ignore
+        // Ignore when offline
       }
     };
     void load();
@@ -71,17 +75,20 @@ export function App() {
     }
   };
 
-  const activeLabel = WORKSPACES.find((w) => w.id === workspace)?.label ?? 'Analisador';
+  const activeLabel = WORKSPACES.find((w) => w.id === workspace)?.label ?? 'Captura ADB';
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0b1119] text-[#e2e8f0] lg:flex-row">
       {/* Sidebar Navigation */}
       <aside className="w-full shrink-0 border-b border-[#1e293b] bg-[#0f1722] lg:w-60 lg:border-r lg:border-b-0">
         <div className="flex items-center justify-between px-5 py-4 lg:block">
-          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
-            ProjectivyBridge Lab
-          </span>
-          <div className="text-xs text-[#64748b] tabular-nums lg:mt-0.5">
+          <div className="flex items-center gap-2.5">
+            <img src="/icon.svg" alt="" className="h-6 w-6 rounded" />
+            <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
+              ProjectivyBridge Lab
+            </span>
+          </div>
+          <div className="text-xs text-[#64748b] tabular-nums lg:mt-1 lg:pl-8">
             v{labInfo?.version ?? '0.2.8'} · Fire TV
           </div>
         </div>
@@ -109,27 +116,38 @@ export function App() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between gap-8 border-b border-[#1e293b] bg-[#0f1722] px-6 py-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1e293b] bg-[#0f1722] px-6 py-3.5">
           <div className="text-sm font-medium text-[#94a3b8] whitespace-nowrap truncate">
             ProjectivyBridge Lab / <span className="text-white">{activeLabel}</span>
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#0ea5e9] px-3.5 py-1.5 text-xs font-semibold text-[#081018] transition hover:bg-[#38bdf8] whitespace-nowrap shrink-0">
-            <Upload className="h-3.5 w-3.5" />
-            Importar ZIP
-            <input
-              type="file"
-              accept=".zip"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleUploadZip(f);
-              }}
-            />
-          </label>
+          <div className="flex items-center gap-2.5">
+            <PWAInstallButton />
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#0ea5e9] px-3.5 py-1.5 text-xs font-semibold text-[#081018] transition hover:bg-[#38bdf8] whitespace-nowrap shrink-0">
+              <Upload className="h-3.5 w-3.5" />
+              Importar ZIP
+              <input
+                type="file"
+                accept=".zip"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleUploadZip(f);
+                }}
+              />
+            </label>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-6">
+          <div className={workspace === 'capture' ? '' : 'hidden'}>
+            <LiveCaptureTab
+              onSessionAnalyzed={(res) => {
+                setAnalysis(res);
+                setWorkspace('analyzer');
+              }}
+            />
+          </div>
           {workspace === 'analyzer' && (
             <SessionAnalyzerTab
               analysis={analysis}
@@ -144,6 +162,8 @@ export function App() {
           {workspace === 'preview' && <VisualPreviewTab labInfo={labInfo} />}
         </main>
       </div>
+
+      <OfflineIndicator />
     </div>
   );
 }

@@ -12,12 +12,38 @@ if ([string]::IsNullOrWhiteSpace($script:AppRoot)) { $script:AppRoot = $ScriptRo
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+[System.Windows.Forms.Application]::Add_ThreadException({
+    param($sender, $eventArgs)
+    try {
+        if ($eventArgs -and $eventArgs.Exception) {
+            Add-UiLog ('Erro interceptado na interface: ' + $eventArgs.Exception.Message) 'ERROR'
+            Set-Status 'Erro capturado (veja o log).' 'Firebrick'
+        }
+    } catch { }
+})
+
+function Read-TextShared {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $fs = $null; $sr = $null
+    try {
+        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+        return $sr.ReadToEnd()
+    } catch {
+        return ''
+    } finally {
+        if ($sr) { $sr.Dispose() }
+        if ($fs) { $fs.Dispose() }
+    }
+}
 
 $script:AdbPath = $null
 $script:SelectedSerial = $null
 $script:Capture = $null
 $script:ElapsedSeconds = 0
-$script:MaxCaptureSeconds = 120
+$script:MaxCaptureSeconds = 0
 $script:DeviceMap = @{}
 $script:OutputRoot = Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Relatorios'
 $script:ProbePackage = 'com.projectivybridge.labprobe'
@@ -477,13 +503,22 @@ function Start-Capture {
         $script:Capture.Getevent = Start-Process -FilePath $script:AdbPath -ArgumentList ($getArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $getPath -RedirectStandardError $script:Capture.GeteventErr
         $script:Capture.FocusPoll = Start-Process -FilePath $script:AdbPath -ArgumentList ($focusArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $focusPath -RedirectStandardError $script:Capture.FocusErr
         $script:ElapsedSeconds = 0
-        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36) }
+        $script:MaxCaptureSeconds = switch ($script:comboDuration.SelectedIndex) {
+            1 { 120 }
+            2 { 300 }
+            3 { 600 }
+            default { 0 }
+        }
+        $limitText = if ($script:MaxCaptureSeconds -gt 0) { (' / {0:mm\:ss}' -f [TimeSpan]::FromSeconds($script:MaxCaptureSeconds)) } else { ' (manual)' }
+        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = ('00:00' + $limitText); $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36) }
         if ($script:captureProgress) { $script:captureProgress.Invalidate() }
         if ($script:card) { $script:card.Invalidate() }
         $script:timerCapture.Start()
         $script:btnStart.Enabled = $false
         $script:btnStop.Enabled = $true
         $script:btnSnapshot.Enabled = $false
+        if ($script:comboScenario) { $script:comboScenario.Enabled = $false }
+        if ($script:comboDuration) { $script:comboDuration.Enabled = $false }
         Set-Status 'CAPTURANDO — pressione HOME no controle remoto.' 'DarkOrange'
         Add-UiLog 'Captura iniciada. Execute o teste físico e clique em Finalizar ao concluir.'
     } catch {
@@ -522,13 +557,11 @@ function Build-SessionReport {
     $logPath = Join-Path $Directory 'logcat-live.txt'
     $focusPath = Join-Path $Directory 'focus-live.txt'
     $syncPath = Join-Path $Directory 'clock-sync.jsonl'
-    $getText = ''; $logText = ''; $focusText = ''
-    if (Test-Path $getPath) { $getText = [System.IO.File]::ReadAllText($getPath) }
-    if (Test-Path $logPath) { $logText = [System.IO.File]::ReadAllText($logPath) }
-    if (Test-Path $focusPath) { $focusText = [System.IO.File]::ReadAllText($focusPath) }
-    $getErr = ''; $logErr = ''
-    if (Test-Path (Join-Path $Directory 'getevent-stderr.txt')) { $getErr = [System.IO.File]::ReadAllText((Join-Path $Directory 'getevent-stderr.txt')) }
-    if (Test-Path (Join-Path $Directory 'logcat-stderr.txt')) { $logErr = [System.IO.File]::ReadAllText((Join-Path $Directory 'logcat-stderr.txt')) }
+    $getText = Read-TextShared $getPath
+    $logText = Read-TextShared $logPath
+    $focusText = Read-TextShared $focusPath
+    $getErr = Read-TextShared (Join-Path $Directory 'getevent-stderr.txt')
+    $logErr = Read-TextShared (Join-Path $Directory 'logcat-stderr.txt')
 
     $getLines = @($getText -split "`r?`n" | Where-Object { $_ -match '(?i)KEY_HOME|KEY_HOMEPAGE|KEYCODE_HOME|EV_KEY.*(0066|00ac|HOME)|\bHOME\b' })
     $logLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)KEYCODE_HOME|KEY_HOME|ActivityTaskManager|WindowManager|Displayed |START u\d|ResumedActivity|mCurrentFocus|InputDispatcher|PhoneWindowManager' })
@@ -601,34 +634,43 @@ function Finish-Capture {
     if (-not $script:Capture) { return }
     $script:timerCapture.Stop()
     $capture = $script:Capture
-    Add-UiLog 'Encerrando os fluxos de captura...'
-    Stop-ProcessQuietly $capture.Logcat
-    Stop-ProcessQuietly $capture.Getevent
-    Stop-ProcessQuietly $capture.FocusPoll
-    Add-UiLog 'Encerrando e sincronizando a sonda interna...'
-    Stop-AndPull-Probe -Serial $capture.Serial -Directory $capture.Dir -SessionId $script:ProbeSessionId
-    $script:ProbeSessionId = $null
-    Add-UiLog 'Coletando estado final do Fire Stick...'
-    Save-DeviceSnapshot -Serial $capture.Serial -Directory $capture.Dir -Suffix 'post'
-    Write-TimeSync -Serial $capture.Serial -Directory $capture.Dir -Label 'session_end'
-    Build-ProbeSummary -Directory $capture.Dir
-    Build-SessionReport -Directory $capture.Dir
-    $zipPath = $capture.Dir + '.zip'
     try {
-        if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($capture.Dir, $zipPath)
-        Add-UiLog "Relatório concluído: $zipPath" 'SUCCESS'
-    } catch { Add-UiLog "Relatório salvo em pasta, mas não foi possível compactar: $($_.Exception.Message)" 'WARN' }
-    $script:Capture = $null
-    $script:ElapsedSeconds = 0
-    if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248) }
-    if ($script:captureProgress) { $script:captureProgress.Invalidate() }
-    if ($script:card) { $script:card.Invalidate() }
-    $script:btnStart.Enabled = $true
-    $script:btnStop.Enabled = $false
-    $script:btnSnapshot.Enabled = $true
-    Set-Status 'Captura finalizada. Relatório disponível em Relatorios.' 'SeaGreen'
-    try { Start-Process explorer.exe -ArgumentList ('"' + $capture.Dir + '"') } catch { }
+        Add-UiLog 'Encerrando os fluxos de captura...'
+        Stop-ProcessQuietly $capture.Logcat
+        Stop-ProcessQuietly $capture.Getevent
+        Stop-ProcessQuietly $capture.FocusPoll
+        Start-Sleep -Milliseconds 350
+        Add-UiLog 'Encerrando e sincronizando a sonda interna...'
+        Stop-AndPull-Probe -Serial $capture.Serial -Directory $capture.Dir -SessionId $script:ProbeSessionId
+        $script:ProbeSessionId = $null
+        Add-UiLog 'Coletando estado final do Fire Stick...'
+        Save-DeviceSnapshot -Serial $capture.Serial -Directory $capture.Dir -Suffix 'post'
+        Write-TimeSync -Serial $capture.Serial -Directory $capture.Dir -Label 'session_end'
+        Build-ProbeSummary -Directory $capture.Dir
+        Build-SessionReport -Directory $capture.Dir
+        $zipPath = $capture.Dir + '.zip'
+        try {
+            if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($capture.Dir, $zipPath)
+            Add-UiLog "Relatório concluído: $zipPath" 'SUCCESS'
+        } catch { Add-UiLog "Relatório salvo em pasta, mas não foi possível compactar: $($_.Exception.Message)" 'WARN' }
+        Set-Status 'Captura finalizada. Relatório disponível em Relatorios.' 'SeaGreen'
+        try { Start-Process explorer.exe -ArgumentList ('"' + $capture.Dir + '"') } catch { }
+    } catch {
+        Add-UiLog ('Falha ao finalizar captura: ' + $_.Exception.Message) 'ERROR'
+        Set-Status 'Erro ao finalizar captura.' 'Firebrick'
+    } finally {
+        $script:Capture = $null
+        $script:ElapsedSeconds = 0
+        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 (manual)'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248) }
+        if ($script:captureProgress) { $script:captureProgress.Invalidate() }
+        if ($script:card) { $script:card.Invalidate() }
+        $script:btnStart.Enabled = $true
+        $script:btnStop.Enabled = $false
+        $script:btnSnapshot.Enabled = $true
+        if ($script:comboScenario) { $script:comboScenario.Enabled = $true }
+        if ($script:comboDuration) { $script:comboDuration.Enabled = $true }
+    }
 }
 
 function Take-StandaloneSnapshot {
@@ -1052,20 +1094,20 @@ $cardInfoPanel.Controls.Add($cardTitle)
 $scenarioPanel = New-Object System.Windows.Forms.Panel
 $scenarioPanel.Dock = 'Fill'
 $lblScenario = New-Object System.Windows.Forms.Label
-$lblScenario.Text = 'Cenário do teste'
+$lblScenario.Text = 'Cenário / Duração'
 $lblScenario.Location = New-Object System.Drawing.Point(8, 2)
-$lblScenario.Size = New-Object System.Drawing.Size(200, 18)
+$lblScenario.Size = New-Object System.Drawing.Size(220, 18)
 $lblScenario.ForeColor = $textMuted
 
 $scenarioWrap = New-Object System.Windows.Forms.Panel
 $scenarioWrap.Location = New-Object System.Drawing.Point(8, 24)
-$scenarioWrap.Size = New-Object System.Drawing.Size(344, 28)
+$scenarioWrap.Size = New-Object System.Drawing.Size(214, 28)
 $scenarioWrap.Padding = New-Object System.Windows.Forms.Padding(1)
 $scenarioWrap.BackColor = $borderSubtle
 
 $script:comboScenario = New-Object System.Windows.Forms.ComboBox
 $script:comboScenario.Dock = 'Fill'
-$script:comboScenario.Font = New-Object System.Drawing.Font('Segoe UI', 9.2)
+$script:comboScenario.Font = New-Object System.Drawing.Font('Segoe UI', 9.0)
 Enable-DarkComboBox $script:comboScenario $bgSurface $btnHover
 [void]$script:comboScenario.Items.AddRange(@(
     'Livre (sem cenário fixo)',
@@ -1077,20 +1119,35 @@ Enable-DarkComboBox $script:comboScenario $bgSurface $btnHover
 ))
 $script:comboScenario.SelectedIndex = 0
 $scenarioWrap.Controls.Add($script:comboScenario)
-$scenarioPanel.Controls.AddRange(@($lblScenario, $scenarioWrap))
+
+$durationWrap = New-Object System.Windows.Forms.Panel
+$durationWrap.Location = New-Object System.Drawing.Point(228, 24)
+$durationWrap.Size = New-Object System.Drawing.Size(124, 28)
+$durationWrap.Padding = New-Object System.Windows.Forms.Padding(1)
+$durationWrap.BackColor = $borderSubtle
+
+$script:comboDuration = New-Object System.Windows.Forms.ComboBox
+$script:comboDuration.Dock = 'Fill'
+$script:comboDuration.Font = New-Object System.Drawing.Font('Segoe UI', 9.0)
+Enable-DarkComboBox $script:comboDuration $bgSurface $btnHover
+[void]$script:comboDuration.Items.AddRange(@('Sem limite', '2 min', '5 min', '10 min'))
+$script:comboDuration.SelectedIndex = 0
+$durationWrap.Controls.Add($script:comboDuration)
+
+$scenarioPanel.Controls.AddRange(@($lblScenario, $scenarioWrap, $durationWrap))
 
 $timerPanel = New-Object System.Windows.Forms.Panel
 $timerPanel.Dock = 'Fill'
 $script:lblCaptureTimer = New-Object System.Windows.Forms.Label
-$script:lblCaptureTimer.Text = '00:00 / 02:00'
+$script:lblCaptureTimer.Text = '00:00 (manual)'
 $script:lblCaptureTimer.Font = New-Object System.Drawing.Font('Consolas', 13, [System.Drawing.FontStyle]::Bold)
 $script:lblCaptureTimer.Location = New-Object System.Drawing.Point(0, 6)
-$script:lblCaptureTimer.Size = New-Object System.Drawing.Size(160, 26)
+$script:lblCaptureTimer.Size = New-Object System.Drawing.Size(172, 26)
 $script:lblCaptureTimer.ForeColor = $accentBlue
 
 $script:captureProgress = New-Object System.Windows.Forms.Panel
-$script:captureProgress.Location = New-Object System.Drawing.Point(168, 16)
-$script:captureProgress.Size = New-Object System.Drawing.Size(420, 8)
+$script:captureProgress.Location = New-Object System.Drawing.Point(180, 16)
+$script:captureProgress.Size = New-Object System.Drawing.Size(408, 8)
 $script:captureProgress.Anchor = 'Left,Right'
 $script:captureProgress.BackColor = $bgLog
 Set-DoubleBuffered $script:captureProgress
@@ -1232,12 +1289,17 @@ $form.Controls.Add($header)
 $script:timerCapture = New-Object System.Windows.Forms.Timer
 $script:timerCapture.Interval = 1000
 $script:timerCapture.Add_Tick({
-    $script:ElapsedSeconds++
-    $script:lblCaptureTimer.Text = ('{0:mm\:ss} / 02:00' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds))
-    if ($script:captureProgress) { $script:captureProgress.Invalidate() }
-    if ($script:ElapsedSeconds -ge $script:MaxCaptureSeconds) {
-        Add-UiLog 'Limite de 120 segundos alcançado; encerrando sessão.' 'WARN'
-        Finish-Capture
+    try {
+        $script:ElapsedSeconds++
+        $limitText = if ($script:MaxCaptureSeconds -gt 0) { (' / {0:mm\:ss}' -f [TimeSpan]::FromSeconds($script:MaxCaptureSeconds)) } else { ' (manual)' }
+        $script:lblCaptureTimer.Text = ('{0:mm\:ss}{1}' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds), $limitText)
+        if ($script:captureProgress) { $script:captureProgress.Invalidate() }
+        if ($script:MaxCaptureSeconds -gt 0 -and $script:ElapsedSeconds -ge $script:MaxCaptureSeconds) {
+            Add-UiLog "Limite de $($script:MaxCaptureSeconds)s alcançado; encerrando sessão." 'WARN'
+            Finish-Capture
+        }
+    } catch {
+        Add-UiLog ('Erro no cronômetro: ' + $_.Exception.Message) 'WARN'
     }
 })
 
