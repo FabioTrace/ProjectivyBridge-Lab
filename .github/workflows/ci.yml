@@ -14,9 +14,21 @@ jobs:
   android:
     name: Compilar APK Android
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Baixar o repositório
         uses: actions/checkout@v4
+
+      - name: Ler versão do projeto
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n "s/.*versionName[[:space:]]*'\([^']*\)'.*/\1/p" Sonda/app/build.gradle | head -n 1)"
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Versão detectada: $VERSION"
 
       - name: Configurar JDK 17
         uses: actions/setup-java@v4
@@ -50,6 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
           APK="Sonda/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           unzip -tq "$APK"
@@ -58,13 +71,13 @@ jobs:
           printf '%s\n' "$BADGING" | grep -F "sdkVersion:'23'"
           printf '%s\n' "$BADGING" | grep -F "targetSdkVersion:'28'"
           mkdir -p dist
-          cp "$APK" dist/BridgeLabProbe.apk
+          cp "$APK" "dist/BridgeLabProbe-${VERSION}.apk"
 
       - name: Guardar APK para a compilação Windows
         uses: actions/upload-artifact@v4
         with:
           name: lab-android-${{ github.run_number }}
-          path: dist/BridgeLabProbe.apk
+          path: dist/BridgeLabProbe-*.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -117,7 +130,9 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $apkItem = Get-ChildItem -Path 'android-artifact' -Filter 'BridgeLabProbe.apk' -File -Recurse | Select-Object -First 1
+          $version = '${{ needs.android.outputs.version }}'
+          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Versão não informada pelo job Android.' }
+          $apkItem = Get-ChildItem -Path 'android-artifact' -Filter 'BridgeLabProbe-*.apk' -File -Recurse | Select-Object -First 1
           if (-not $apkItem) { throw 'O APK da mesma compilação não foi encontrado para incorporação.' }
 
           $ref282 = (Resolve-Path 'Referencias\ProjectivyBridge-2.8.2-revisado.zip').Path
@@ -129,9 +144,10 @@ jobs:
           }
 
           New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
+          $exePath = "dist\ProjectivyBridge-Lab-$version.exe"
           $compileArgs = @{
             inputFile = 'ProjectivyBridge-Lab.ps1'
-            outputFile = 'dist\ProjectivyBridge-Lab.exe'
+            outputFile = $exePath
             noConsole = $true
             x64 = $true
             STA = $true
@@ -140,16 +156,16 @@ jobs:
             description = 'Diagnóstico passivo de Fire TV via ADB'
             company = 'ProjectivyBridge Lab'
             product = 'ProjectivyBridge Lab'
-            version = '0.2.7.0'
+            version = "$version.0"
             embedFiles = $embedFiles
           }
           Invoke-PS2EXE @compileArgs
 
-          $exe = Get-Item 'dist\ProjectivyBridge-Lab.exe'
+          $exe = Get-Item $exePath
           if ($exe.Length -lt 100000) { throw "O EXE parece incompleto ($($exe.Length) bytes)." }
           $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($exe.FullName)
           if (-not $assembly.Name) { throw 'O arquivo gerado não foi reconhecido como assembly .NET.' }
-          Write-Host "EXE validado: $($exe.Length) bytes; assembly $($assembly.Name)."
+          Write-Host "EXE validado: $($exe.FullName) ($($exe.Length) bytes)."
           Get-FileHash $exe.FullName -Algorithm SHA256
 
           $resourcePaths = @(
@@ -181,7 +197,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lab-windows-${{ github.run_number }}
-          path: dist/ProjectivyBridge-Lab.exe
+          path: dist/ProjectivyBridge-Lab-*.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -208,11 +224,12 @@ jobs:
       - name: Validar os dois aplicativos e publicar pré-release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.android.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find release-assets/android -type f -name 'BridgeLabProbe.apk' -print -quit)"
-          EXE="$(find release-assets/windows -type f -name 'ProjectivyBridge-Lab.exe' -print -quit)"
+          APK="$(find release-assets/android -type f -name "BridgeLabProbe-${VERSION}.apk" -print -quit)"
+          EXE="$(find release-assets/windows -type f -name "ProjectivyBridge-Lab-${VERSION}.exe" -print -quit)"
           test -n "$APK" && test -s "$APK"
           test -n "$EXE" && test -s "$EXE"
           unzip -tq "$APK"
@@ -223,15 +240,15 @@ jobs:
 
           APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
           EXE_SHA="$(sha256sum "$EXE" | cut -d ' ' -f 1)"
-          TAG="lab-0.2.7-build-${GITHUB_RUN_NUMBER}"
+          TAG="lab-${VERSION}-build-${GITHUB_RUN_NUMBER}"
           SHORT_SHA="${GITHUB_SHA:0:7}"
           NOTES=$(mktemp)
           cat > "$NOTES" <<EOF_NOTES
-          ProjectivyBridge Lab 0.2.7 — dois aplicativos prontos para uso.
+          ProjectivyBridge Lab ${VERSION} — dois aplicativos prontos para uso.
 
           Downloads desta versão:
-          - ProjectivyBridge-Lab.exe: aplicativo Windows autônomo x64. Inclui a sonda APK e os arquivos de referência; baixa o ADB oficial sob demanda.
-          - BridgeLabProbe.apk: sonda Android para instalação manual.
+          - ProjectivyBridge-Lab-${VERSION}.exe: aplicativo Windows autônomo x64. Inclui a sonda APK e os arquivos de referência; baixa o ADB oficial sob demanda.
+          - BridgeLabProbe-${VERSION}.apk: sonda Android para instalação manual.
 
           Integridade SHA-256:
           - Windows EXE: ${EXE_SHA}
@@ -247,6 +264,6 @@ jobs:
             "$EXE" \
             "$APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ProjectivyBridge Lab 0.2.7 — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --title "ProjectivyBridge Lab ${VERSION} — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
             --notes-file "$NOTES" \
             --prerelease

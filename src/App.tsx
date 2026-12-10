@@ -82,7 +82,7 @@ export function App() {
             ProjectivyBridge Lab
           </span>
           <div className="text-xs text-[#64748b] tabular-nums lg:mt-0.5">
-            v{labInfo?.version ?? '0.2.7'} · Fire TV
+            v{labInfo?.version ?? '0.2.8'} · Fire TV
           </div>
         </div>
 

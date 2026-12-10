@@ -7,7 +7,7 @@ android {
         applicationId 'com.projectivybridge.labprobe'
         minSdk 23
         targetSdk 28
-        versionCode 7
-        versionName '0.2.7'
+        versionCode 8
+        versionName '0.2.8'
     }
 }

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
 $GradleVersion = '8.7'
@@ -73,7 +73,7 @@ function Install-TemurinJdk17 {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $client = New-Object System.Net.WebClient
     $client.Encoding = [System.Text.Encoding]::UTF8
-    $client.Headers.Add('User-Agent', 'ProjectivyBridgeLab/0.2.7')
+    $client.Headers.Add('User-Agent', 'ProjectivyBridgeLab/0.2.8')
     try {
         $metadataText = $client.DownloadString($metadataUri)
         $metadata = ConvertFrom-Json -InputObject $metadataText
@@ -286,7 +286,7 @@ function Install-AndroidCommandLineTools {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $client = New-Object System.Net.WebClient
     try {
-        $client.Headers.Add('User-Agent', 'ProjectivyBridgeLab/0.2.7')
+        $client.Headers.Add('User-Agent', 'ProjectivyBridgeLab/0.2.8')
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         $client.DownloadFile($SdkToolsUri, $zipPath)
     } catch {

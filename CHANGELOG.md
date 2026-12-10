@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 0.2.8
+
+- Interface Windows reconstruída com `TableLayoutPanel` responsivo (sem corte de botões ou artefatos de redimensionamento), barra de progresso da sessão, seletor de cenário do roteiro de testes, ícone vetorial GDI+ e `ComboBox` escuro.
+- Sonda Android redesenhada para controle remoto D-Pad do Fire TV com leitura ao vivo de RAM/PSS, contagem de eventos e limpeza de sessões antigas.
+- Captura ao vivo de foco (`focus-live.txt`), extração de logs do `ProjectivyBridge`, decodificação de `KEY_HOMEPAGE` (`172`/`0xac`) e alinhamento com `uptime_ms`.
+- Nomes dos arquivos de release passam a incluir a versão (`ProjectivyBridge-Lab-<versao>.exe` e `BridgeLabProbe-<versao>.apk`).
+
 ## 0.2.7
 
 - O aplicativo Windows passa a ser distribuído como um executável .exe autônomo x64, sem exigir extração de ZIP ou execução manual de PowerShell.

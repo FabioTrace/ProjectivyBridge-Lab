@@ -11,6 +11,7 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
   const [selectedPath, setSelectedPath] = useState<string>('');
 
   // Windows preview state
+  const [scenario, setScenario] = useState('Livre (sem cenário fixo)');
   const [capturing, setCapturing] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [winLog, setWinLog] = useState<string[]>([
@@ -54,7 +55,9 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
 
   const mins = Math.floor(elapsed / 60).toString().padStart(2, '0');
   const secs = (elapsed % 60).toString().padStart(2, '0');
+  const progressPct = Math.min(100, Math.round((elapsed / 120) * 100));
   const activeSource = sources.find((s) => s.path === selectedPath);
+  const ver = labInfo?.version ?? '0.2.8';
 
   const pushWinLog = (line: string) => {
     const t = new Date().toTimeString().slice(0, 8);
@@ -66,7 +69,7 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#334155] bg-[#111926] px-4 py-3">
         <div className="text-xs text-[#cbd5e1]">
           <strong className="text-[#fbbf24]">Apenas para testes visuais:</strong> esta aba reproduz o visual das interfaces Windows
-          e Android TV. Capturas ADB reais e instalação do APK são feitas pelo <code className="text-[#38bdf8]">ProjectivyBridge-Lab.exe</code>.
+          e Android TV. Capturas ADB reais e instalação do APK são feitas pelo <code className="text-[#38bdf8]">ProjectivyBridge-Lab-{ver}.exe</code>.
         </div>
         <div className="flex gap-1 rounded-md border border-[#1e293b] bg-[#080d14] p-1">
           <button
@@ -117,31 +120,72 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
           {/* Windows Desktop Preview */}
           <div className="rounded-lg border border-[#263549] bg-[#0e141d] overflow-hidden lg:col-span-7">
             <div className="flex items-center justify-between border-b border-[#263549] bg-[#16202e] px-4 py-3">
-              <div>
-                <div className="text-sm font-semibold text-white">ProjectivyBridge Lab</div>
-                <div className="text-[11px] text-[#94a3b8]">Diagnóstico passivo Fire TV · ADB + Sonda Android</div>
+              <div className="flex items-center gap-3">
+                <div className="flex h-8 w-8 items-center justify-center border border-[#38bdf8]/70 bg-[#0e141d] text-[#38bdf8]">
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M5 12a7 7 0 0 1 14 0" />
+                    <path d="M8.5 12a3.5 3.5 0 0 1 7 0" />
+                    <circle cx="12" cy="14" r="1.5" fill="currentColor" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-white">ProjectivyBridge Lab</div>
+                  <div className="text-[11px] text-[#94a3b8]">Diagnóstico passivo Fire TV · ADB + Sonda Android</div>
+                </div>
               </div>
-              <span className="font-mono text-xs font-semibold text-[#38bdf8]">v{labInfo?.version ?? '0.2.7'}</span>
+              <span className="font-mono text-xs font-semibold text-[#38bdf8]">v{ver}</span>
             </div>
 
             <div className="space-y-3 p-4">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#94a3b8]">Dispositivo ADB</span>
-                <span className="text-[#38bdf8]">Sonda: instalada</span>
+                <span className="text-[#4ade80]">Sonda: instalada</span>
               </div>
-              <div className="rounded border border-[#263549] bg-[#16202e] px-3 py-1.5 font-mono text-xs text-white">
-                192.168.49.38:5555 [device] FireTVStick
+              <div className="flex items-center gap-2">
+                <div className="flex-1 truncate rounded border border-[#263549] bg-[#16202e] px-3 py-1.5 font-mono text-xs text-white">
+                  192.168.49.38:5555 [device] FireTVStick
+                </div>
+                <span className="rounded border border-[#263549] bg-[#1e2b3d] px-2.5 py-1.5 text-[11px] text-[#cbd5e1]">
+                  Relatórios
+                </span>
               </div>
 
-              <div className="rounded border border-[#263549] bg-[#16202e] p-3.5">
-                <div className="text-xs font-semibold text-white">Captura HOME</div>
-                <div className="mt-1 text-[11px] text-[#94a3b8]">
-                  Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.
+              <div className="relative overflow-hidden rounded border border-[#263549] bg-[#16202e] p-3.5 pl-4">
+                <div className={`absolute inset-y-0 left-0 w-1 ${capturing ? 'bg-[#fbbf24]' : 'bg-[#38bdf8]'}`} />
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-white">Captura HOME</div>
+                    <div className="mt-1 text-[11px] text-[#94a3b8]">
+                      Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.
+                    </div>
+                  </div>
+                  <select
+                    value={scenario}
+                    onChange={(e) => setScenario(e.target.value)}
+                    aria-label="Cenário do teste"
+                    className="rounded border border-[#263549] bg-[#0e141d] px-2 py-1 text-[11px] text-[#e2e8f0]"
+                  >
+                    <option>Livre (sem cenário fixo)</option>
+                    <option>1 · HOME 1x (em outro app)</option>
+                    <option>2 · HOME 2x rápido</option>
+                    <option>3 · HOME já no Projectivy</option>
+                    <option>4 · HOME pós-repouso</option>
+                    <option>5 · HOME ao abrir/fechar app</option>
+                  </select>
                 </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-sm font-semibold text-[#38bdf8] tabular-nums">
-                    {mins}:{secs} / 02:00
-                  </span>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-[180px] flex-1 items-center gap-2.5">
+                    <span className={`font-mono text-sm font-semibold tabular-nums ${capturing ? 'text-[#fbbf24]' : 'text-[#38bdf8]'}`}>
+                      {mins}:{secs} / 02:00
+                    </span>
+                    <div className="h-2 flex-1 overflow-hidden border border-[#263549] bg-[#0b1018]">
+                      <div
+                        className={`h-full transition-all ${capturing ? 'bg-[#fbbf24]' : 'bg-[#38bdf8]'}`}
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                  </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -149,7 +193,7 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
                       onClick={() => {
                         setCapturing(true);
                         setElapsed(0);
-                        pushWinLog('[INFO] Captura visual iniciada (getevent + logcat + focus-live).');
+                        pushWinLog(`[INFO] Coletando estado inicial (${scenario})...`);
                       }}
                       className="rounded border border-[#34b48a] bg-[#1f8263] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                     >
@@ -160,6 +204,7 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
                       disabled={!capturing}
                       onClick={() => {
                         setCapturing(false);
+                        setElapsed(0);
                         pushWinLog('[SUCCESS] Sessão encerrada e ZIP gerado.');
                       }}
                       className="rounded border border-[#cd5c5c] bg-[#9e3f3f] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
@@ -171,7 +216,7 @@ export const VisualPreviewTab: React.FC<VisualPreviewTabProps> = ({ labInfo }) =
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {['Snapshot', 'Comparar 2.8.2 × 2.9.0', 'Instalar Sonda', 'Marcar evento'].map((lbl) => (
+                {['Snapshot', 'Comparar 2.8.2 × 2.9.0', 'Instalar Sonda APK', 'Abrir Sonda', 'Marcar evento'].map((lbl) => (
                   <button
                     key={lbl}
                     type="button"

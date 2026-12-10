@@ -6,7 +6,7 @@ O objetivo é medir o que acontece — não alterar o funcionamento do Fire TV. 
 
 ## Downloads
 
-Cada pré-release disponibiliza somente dois aplicativos: **ProjectivyBridge-Lab.exe** para Windows e **BridgeLabProbe.apk** para Android/Fire TV.
+Cada pré-release disponibiliza somente dois aplicativos com a versão no nome do arquivo: **ProjectivyBridge-Lab-&lt;versão&gt;.exe** para Windows e **BridgeLabProbe-&lt;versão&gt;.apk** para Android/Fire TV.
 
 O EXE é autônomo: já contém a sonda APK e os arquivos de referência usados na comparação. Não é necessário baixar ou extrair um pacote ZIP, executar um arquivo .ps1 ou instalar PowerShell separadamente. O ADB é baixado pelo próprio aplicativo quando necessário.
 
@@ -22,7 +22,7 @@ O executável usa os componentes PowerShell 5.1 e .NET Framework 4.x do próprio
 
 ## Usar no Windows
 
-1. Baixe ProjectivyBridge-Lab.exe na página de [Releases](../../releases).
+1. Baixe `ProjectivyBridge-Lab-<versão>.exe` na página de [Releases](../../releases).
 2. Salve o executável em uma pasta do usuário, como Downloads, e abra-o.
 3. Ative a depuração ADB no Fire TV e autorize o computador quando o aviso aparecer na televisão.
 4. No aplicativo, use **Baixar ADB** caso o ADB ainda não esteja disponível; depois atualize a lista de dispositivos.

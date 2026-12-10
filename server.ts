@@ -681,7 +681,7 @@ function getSampleFixtureInputs(): RawSessionInputs {
     sessionName: 'EXEMPLO_HOME_20261209 (dados ilustrativos de teste)',
     isSample: true,
     sessionInfo:
-      'ProjectivyBridge Lab 0.2.7 HIBRIDO\nModo: coleta passiva (exemplo de fixture para demonstração do analisador)',
+      'ProjectivyBridge Lab 0.2.8 HIBRIDO\nModo: coleta passiva (exemplo de fixture para demonstração do analisador)',
     clockSyncJsonl: [
       JSON.stringify({
         marker: 'session_start',
@@ -843,10 +843,10 @@ async function startServer() {
     const compileMatch = /compileSdk\s+(\d+)/.exec(gradle);
 
     res.json({
-      version: versionMatch ? versionMatch[1] : '0.2.7',
+      version: versionMatch ? versionMatch[1] : '0.2.8',
       versionDetails: lines,
       probePackage: 'com.projectivybridge.labprobe',
-      probeVersionName: versionMatch ? versionMatch[1] : '0.2.7',
+      probeVersionName: versionMatch ? versionMatch[1] : '0.2.8',
       minSdk: minMatch ? Number(minMatch[1]) : 23,
       targetSdk: targetMatch ? Number(targetMatch[1]) : 28,
       compileSdk: compileMatch ? Number(compileMatch[1]) : 35,

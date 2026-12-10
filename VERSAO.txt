@@ -1,8 +1,8 @@
-ProjectivyBridge Lab 0.2.7
+ProjectivyBridge Lab 0.2.8
 Windows EXE autônomo x64 + Android Probe APK
 Pacote Android: com.projectivybridge.labprobe
 Min API: 23 | Target API: 28 | Compile SDK: 35
 Compilação Android: Temurin JDK 17 + Gradle 8.7 + Android SDK Platform 35 + Build-Tools 35.0.0
 Compilação Windows: Windows PowerShell 5.1 + PS2EXE 1.0.18; EXE x64 sem console
-Distribuição: somente ProjectivyBridge-Lab.exe e BridgeLabProbe.apk
+Distribuição: ProjectivyBridge-Lab-0.2.8.exe e BridgeLabProbe-0.2.8.apk
 Modo: diagnóstico passivo; sem root; sem limpeza de RAM ou alterações do sistema.

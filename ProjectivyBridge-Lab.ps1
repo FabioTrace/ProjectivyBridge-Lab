@@ -1,4 +1,4 @@
-# ProjectivyBridge Lab 0.2.7
+# ProjectivyBridge Lab 0.2.8
 # Windows PowerShell 5.1+ | Read-only ADB diagnostics. No root, no settings changes.
 [CmdletBinding()]
 param()
@@ -34,7 +34,17 @@ function Add-UiLog {
     $stamp = (Get-Date).ToString('HH:mm:ss')
     $line = "[$stamp] [$Level] $Message"
     if ($script:txtLog -and -not $script:txtLog.IsDisposed) {
+        $color = switch ($Level) {
+            'SUCCESS' { [System.Drawing.Color]::FromArgb(74, 222, 128) }
+            'WARN'    { [System.Drawing.Color]::FromArgb(251, 191, 36) }
+            'ERROR'   { [System.Drawing.Color]::FromArgb(248, 113, 113) }
+            default   { [System.Drawing.Color]::FromArgb(203, 213, 225) }
+        }
+        $script:txtLog.SelectionStart = $script:txtLog.TextLength
+        $script:txtLog.SelectionLength = 0
+        $script:txtLog.SelectionColor = $color
         $script:txtLog.AppendText($line + [Environment]::NewLine)
+        $script:txtLog.SelectionColor = $script:txtLog.ForeColor
         $script:txtLog.SelectionStart = $script:txtLog.TextLength
         $script:txtLog.ScrollToCaret()
     }
@@ -43,8 +53,15 @@ function Add-UiLog {
 function Set-Status {
     param([string]$Text, [string]$Color = 'SteelBlue')
     if ($script:lblStatus -and -not $script:lblStatus.IsDisposed) {
+        $mapped = switch ($Color) {
+            'SeaGreen'   { [System.Drawing.Color]::FromArgb(74, 222, 128) }
+            'DarkOrange' { [System.Drawing.Color]::FromArgb(251, 191, 36) }
+            'Firebrick'  { [System.Drawing.Color]::FromArgb(248, 113, 113) }
+            'SteelBlue'  { [System.Drawing.Color]::FromArgb(56, 189, 248) }
+            default      { [System.Drawing.Color]::FromName($Color) }
+        }
         $script:lblStatus.Text = $Text
-        $script:lblStatus.ForeColor = [System.Drawing.Color]::FromName($Color)
+        $script:lblStatus.ForeColor = $mapped
     }
 }
 
@@ -167,13 +184,60 @@ function Refresh-AdbDevices {
 function Show-TextPrompt {
     param([string]$Title, [string]$Prompt, [string]$DefaultValue = '')
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = $Title; $f.Size = New-Object System.Drawing.Size(440,160)
-    $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $l = New-Object System.Windows.Forms.Label; $l.Text = $Prompt; $l.Location = New-Object System.Drawing.Point(14,14); $l.Size = New-Object System.Drawing.Size(400,24)
-    $t = New-Object System.Windows.Forms.TextBox; $t.Text = $DefaultValue; $t.Location = New-Object System.Drawing.Point(14,43); $t.Size = New-Object System.Drawing.Size(395,24)
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Conectar'; $ok.Location = New-Object System.Drawing.Point(242,78); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
-    $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancelar'; $cancel.Location = New-Object System.Drawing.Point(326,78); $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $f.Controls.AddRange(@($l,$t,$ok,$cancel)); $f.AcceptButton = $ok; $f.CancelButton = $cancel
+    $f.Text = $Title
+    $f.ClientSize = New-Object System.Drawing.Size(440, 146)
+    $f.StartPosition = 'CenterParent'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false
+    $f.MinimizeBox = $false
+    $f.BackColor = [System.Drawing.Color]::FromArgb(14, 20, 29)
+    $f.ForeColor = [System.Drawing.Color]::FromArgb(230, 236, 244)
+    $f.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+    if ($script:AppIcon) { $f.Icon = $script:AppIcon }
+
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $Prompt
+    $l.Location = New-Object System.Drawing.Point(16, 14)
+    $l.Size = New-Object System.Drawing.Size(408, 22)
+    $l.ForeColor = [System.Drawing.Color]::FromArgb(183, 198, 216)
+
+    $tWrap = New-Object System.Windows.Forms.Panel
+    $tWrap.Location = New-Object System.Drawing.Point(16, 42)
+    $tWrap.Size = New-Object System.Drawing.Size(408, 28)
+    $tWrap.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 4)
+    $tWrap.BackColor = [System.Drawing.Color]::FromArgb(22, 32, 46)
+    $tWrap.Add_Paint({
+        param($s, $e)
+        $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 53, 73), 1)
+        try { $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1) } finally { $pen.Dispose() }
+    })
+
+    $t = New-Object System.Windows.Forms.TextBox
+    $t.Text = $DefaultValue
+    $t.Dock = 'Fill'
+    $t.BorderStyle = 'None'
+    $t.BackColor = [System.Drawing.Color]::FromArgb(22, 32, 46)
+    $t.ForeColor = [System.Drawing.Color]::White
+    $t.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $tWrap.Controls.Add($t)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = 'Confirmar'
+    $ok.Location = New-Object System.Drawing.Point(228, 92)
+    $ok.Size = New-Object System.Drawing.Size(94, 32)
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    Set-ButtonStyle $ok ([System.Drawing.Color]::FromArgb(31, 130, 99)) ([System.Drawing.Color]::FromArgb(38, 155, 118)) ([System.Drawing.Color]::FromArgb(52, 180, 138))
+
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = 'Cancelar'
+    $cancel.Location = New-Object System.Drawing.Point(330, 92)
+    $cancel.Size = New-Object System.Drawing.Size(94, 32)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    Set-ButtonStyle $cancel ([System.Drawing.Color]::FromArgb(30, 43, 61)) ([System.Drawing.Color]::FromArgb(41, 58, 82)) ([System.Drawing.Color]::FromArgb(38, 53, 73))
+
+    $f.Controls.AddRange(@($l, $tWrap, $ok, $cancel))
+    $f.AcceptButton = $ok
+    $f.CancelButton = $cancel
     if ($f.ShowDialog($script:form) -eq [System.Windows.Forms.DialogResult]::OK) { return $t.Text.Trim() }
     return $null
 }
@@ -382,21 +446,23 @@ function Start-Capture {
         $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
         $dir = Join-Path $script:OutputRoot ("HOME_" + $stamp)
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $scenarioText = if ($script:comboScenario -and $script:comboScenario.SelectedItem) { [string]$script:comboScenario.SelectedItem } else { 'Livre (sem cenário fixo)' }
         $script:Capture = [pscustomobject]@{
-            Serial = $serial; Dir = $dir; Started = Get-Date; Logcat = $null; Getevent = $null; FocusPoll = $null
+            Serial = $serial; Dir = $dir; Started = Get-Date; Scenario = $scenarioText; Logcat = $null; Getevent = $null; FocusPoll = $null
             LogcatErr = (Join-Path $dir 'logcat-stderr.txt'); GeteventErr = (Join-Path $dir 'getevent-stderr.txt'); FocusErr = (Join-Path $dir 'focus-stderr.txt')
         }
         $connectionType = if ($serial -match ':\d+$') { 'ADB pela rede' } else { 'ADB USB/serial' }
         $meta = @(
-            'ProjectivyBridge Lab 0.2.7 HIBRIDO',
+            'ProjectivyBridge Lab 0.2.8 HIBRIDO',
             ('Início: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff K')),
+            ('Cenário: ' + $scenarioText),
             ('Dispositivo: dispositivo ADB selecionado #' + (($script:comboDevices.SelectedIndex + 1).ToString())),
             ('Conexão: ' + $connectionType),
             'Modo: coleta passiva; nenhum comando HOME sintético será enviado.',
             'Observação: o identificador ADB/IP foi omitido deste relatório.'
         ) -join [Environment]::NewLine
         [System.IO.File]::WriteAllText((Join-Path $dir 'session-info.txt'), $meta)
-        Add-UiLog 'Coletando estado inicial do Fire Stick...'
+        Add-UiLog "Coletando estado inicial do Fire Stick ($scenarioText)..."
         Write-TimeSync -Serial $serial -Directory $dir -Label 'session_start'
         Save-DeviceSnapshot -Serial $serial -Directory $dir -Suffix 'pre'
         Start-ProbeCapture -Serial $serial -SessionId $stamp
@@ -411,13 +477,15 @@ function Start-Capture {
         $script:Capture.Getevent = Start-Process -FilePath $script:AdbPath -ArgumentList ($getArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $getPath -RedirectStandardError $script:Capture.GeteventErr
         $script:Capture.FocusPoll = Start-Process -FilePath $script:AdbPath -ArgumentList ($focusArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $focusPath -RedirectStandardError $script:Capture.FocusErr
         $script:ElapsedSeconds = 0
+        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36) }
+        if ($script:captureProgress) { $script:captureProgress.Invalidate() }
+        if ($script:card) { $script:card.Invalidate() }
         $script:timerCapture.Start()
         $script:btnStart.Enabled = $false
         $script:btnStop.Enabled = $true
         $script:btnSnapshot.Enabled = $false
         Set-Status 'CAPTURANDO — pressione HOME no controle remoto.' 'DarkOrange'
-        Add-UiLog 'Captura iniciada. Faça os testes físicos e depois clique em Finalizar sessão.'
-        Add-UiLog 'Teste sugerido: HOME uma vez; duas vezes rapidamente; HOME já no Projectivy; HOME ao sair de outro app.'
+        Add-UiLog 'Captura iniciada. Execute o teste físico e clique em Finalizar ao concluir.'
     } catch {
         $failure = $_.Exception.Message
         if ($script:Capture) {
@@ -488,9 +556,11 @@ function Build-SessionReport {
     $permissions = if ($getErr -match '(?i)permission denied|access denied|operation not permitted') { 'getevent bloqueado por permissão' } elseif ($getText.Length -gt 0) { 'getevent produziu dados (verificar conteúdo)' } else { 'getevent sem saída detectável' }
     $homeFinding = if ($decodedHome.Count -gt 0) { 'Eventos EV_KEY candidatos a HOME (KEY_HOME/KEY_HOMEPAGE) foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.' } elseif ($getLines.Count -gt 0) { 'Linhas candidatas HOME foram encontradas, mas não foi possível decodificar uma sequência DOWN/UP com segurança.' } elseif ($permissions -match 'bloqueado') { 'Não foi possível ler os eventos brutos: permissão negada. Isso não prova que o controle não enviou HOME.' } else { 'Nenhuma linha HOME foi reconhecida automaticamente. A captura pode não ter exposto o evento ou o código pode depender do keylayout.' }
     $amazonNote = if ($amazonHits.Count -gt 0) { "Detectadas $($amazonHits.Count) ocorrência(s) de launcher Amazon em logcat/focus-live." } else { 'Nenhuma ocorrência de launcher Amazon detectada em logcat/focus-live.' }
+    $scenarioLine = if ($script:Capture -and $script:Capture.Scenario) { $script:Capture.Scenario } else { 'Não especificado' }
     $report = @(
         'PROJECTIVYBRIDGE LAB — RELATÓRIO DE CAPTURA HOME',
         ('Gerado: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss K')),
+        ('Cenário: ' + $scenarioLine),
         '',
         'RESULTADO DA COLETA',
         ('- getevent: ' + $permissions),
@@ -550,6 +620,10 @@ function Finish-Capture {
         Add-UiLog "Relatório concluído: $zipPath" 'SUCCESS'
     } catch { Add-UiLog "Relatório salvo em pasta, mas não foi possível compactar: $($_.Exception.Message)" 'WARN' }
     $script:Capture = $null
+    $script:ElapsedSeconds = 0
+    if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248) }
+    if ($script:captureProgress) { $script:captureProgress.Invalidate() }
+    if ($script:card) { $script:card.Invalidate() }
     $script:btnStart.Enabled = $true
     $script:btnStop.Enabled = $false
     $script:btnSnapshot.Enabled = $true
@@ -635,6 +709,40 @@ function Compare-BridgeReferences {
 }
 
 # ---------------- UI ----------------
+function Set-DoubleBuffered {
+    param([System.Windows.Forms.Control]$Control)
+    if (-not $Control) { return }
+    $prop = $Control.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    if ($prop) { $prop.SetValue($Control, $true, $null) }
+}
+
+function New-AppIcon {
+    $bmp = New-Object System.Drawing.Bitmap(32, 32)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(14, 20, 29))
+    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(56, 189, 248), 2.2)
+    $outerPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 53, 73), 1.5)
+    $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(56, 189, 248))
+    try {
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.FillRectangle($bgBrush, 1, 1, 30, 30)
+        $g.DrawRectangle($outerPen, 1, 1, 29, 29)
+        $g.DrawArc($ringPen, 6, 6, 20, 20, 210, 120)
+        $g.DrawArc($ringPen, 10, 10, 12, 12, 210, 120)
+        $g.FillEllipse($dotBrush, 13, 14, 6, 6)
+        $hIcon = $bmp.GetHicon()
+        return [System.Drawing.Icon]::FromHandle($hIcon)
+    } finally {
+        $bgBrush.Dispose()
+        $ringPen.Dispose()
+        $outerPen.Dispose()
+        $dotBrush.Dispose()
+        $g.Dispose()
+        $bmp.Dispose()
+    }
+}
+
 function Set-ButtonStyle {
     param(
         [System.Windows.Forms.Button]$Button,
@@ -646,122 +754,516 @@ function Set-ButtonStyle {
     $Button.BackColor = $Back
     $Button.ForeColor = [System.Drawing.Color]::FromArgb(241, 245, 249)
     $Button.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $Button.UseVisualStyleBackColor = $false
     $Button.FlatAppearance.BorderSize = 1
     $Button.FlatAppearance.BorderColor = $Border
     $Button.FlatAppearance.MouseOverBackColor = $Hover
     $Button.FlatAppearance.MouseDownBackColor = $Hover
 }
 
+function Enable-DarkComboBox {
+    param(
+        [System.Windows.Forms.ComboBox]$Combo,
+        [System.Drawing.Color]$BgColor,
+        [System.Drawing.Color]$HoverColor
+    )
+    $Combo.DropDownStyle = 'DropDownList'
+    $Combo.FlatStyle = 'Flat'
+    $Combo.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+    $Combo.ItemHeight = 22
+    $Combo.BackColor = $BgColor
+    $Combo.ForeColor = [System.Drawing.Color]::FromArgb(241, 245, 249)
+    $Combo.Add_DrawItem({
+        param($s, $e)
+        $bgNormal = [System.Drawing.Color]::FromArgb(22, 32, 46)
+        $bgSel = [System.Drawing.Color]::FromArgb(41, 58, 82)
+        $fgNormal = [System.Drawing.Color]::FromArgb(241, 245, 249)
+        $isSelected = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -eq [System.Windows.Forms.DrawItemState]::Selected)
+        $brushBg = New-Object System.Drawing.SolidBrush($(if ($isSelected) { $bgSel } else { $bgNormal }))
+        $brushFg = New-Object System.Drawing.SolidBrush($fgNormal)
+        $fmt = New-Object System.Drawing.StringFormat
+        $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+        $fmt.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+        $fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+        try {
+            $e.Graphics.FillRectangle($brushBg, $e.Bounds)
+            if ($e.Index -ge 0 -and $e.Index -lt $s.Items.Count) {
+                $rect = New-Object System.Drawing.RectangleF(($e.Bounds.X + 6), $e.Bounds.Y, [Math]::Max(10, $e.Bounds.Width - 12), $e.Bounds.Height)
+                $e.Graphics.DrawString($s.Items[$e.Index].ToString(), $e.Font, $brushFg, $rect, $fmt)
+            }
+        } finally {
+            $brushBg.Dispose()
+            $brushFg.Dispose()
+            $fmt.Dispose()
+        }
+    })
+}
+
+function Update-ProbeBadge {
+    try {
+        $s = Get-SelectedDevice
+        if (Test-ProbeInstalled $s) {
+            $script:lblProbeState.Text = 'Sonda: instalada'
+            $script:lblProbeState.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        } else {
+            $script:lblProbeState.Text = 'Sonda: não instalada'
+            $script:lblProbeState.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36)
+        }
+    } catch {
+        $script:lblProbeState.Text = 'Sonda: —'
+        $script:lblProbeState.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+    }
+}
+
 $bgCanvas = [System.Drawing.Color]::FromArgb(14, 20, 29)
 $bgSurface = [System.Drawing.Color]::FromArgb(22, 32, 46)
+$bgLog = [System.Drawing.Color]::FromArgb(11, 16, 24)
 $borderSubtle = [System.Drawing.Color]::FromArgb(38, 53, 73)
 $btnBase = [System.Drawing.Color]::FromArgb(30, 43, 61)
 $btnHover = [System.Drawing.Color]::FromArgb(41, 58, 82)
 $accentBlue = [System.Drawing.Color]::FromArgb(56, 189, 248)
+$textMuted = [System.Drawing.Color]::FromArgb(148, 163, 184)
+
+$script:AppIcon = New-AppIcon
 
 $form = New-Object System.Windows.Forms.Form
 $script:form = $form
 $form.Text = 'ProjectivyBridge Lab'
+$form.Icon = $script:AppIcon
 $form.StartPosition = 'CenterScreen'
-$form.Size = New-Object System.Drawing.Size(1080, 760)
-$form.MinimumSize = New-Object System.Drawing.Size(980, 680)
+$form.ClientSize = New-Object System.Drawing.Size(1120, 740)
+$form.MinimumSize = New-Object System.Drawing.Size(1000, 680)
 $form.BackColor = $bgCanvas
 $form.ForeColor = [System.Drawing.Color]::FromArgb(230, 236, 244)
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
-$null = $form.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($form, $true, $null)
+Set-DoubleBuffered $form
 
+# Header (Dock Top)
 $header = New-Object System.Windows.Forms.Panel
-$header.Location = New-Object System.Drawing.Point(0,0); $header.Size = New-Object System.Drawing.Size(1080,82); $header.Anchor = 'Top,Left,Right'
+$header.Dock = 'Top'
+$header.Height = 76
 $header.BackColor = $bgSurface
+Set-DoubleBuffered $header
+$header.Add_SizeChanged({ param($s, $e) $s.Invalidate() })
 $header.Add_Paint({
     param($s, $e)
-    $pen = New-Object System.Drawing.Pen($borderSubtle, 1)
-    $e.Graphics.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
-    $pen.Dispose()
+    $g = $e.Graphics
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $linePen = New-Object System.Drawing.Pen($borderSubtle, 1)
+    $badgeBg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(14, 20, 29))
+    $badgeBorder = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(56, 189, 248), 1.5)
+    $arcPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(56, 189, 248), 2)
+    $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(56, 189, 248))
+    try {
+        $g.DrawLine($linePen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
+        $g.FillRectangle($badgeBg, 22, 18, 40, 40)
+        $g.DrawRectangle($badgeBorder, 22, 18, 40, 40)
+        $g.DrawArc($arcPen, 29, 25, 26, 26, 210, 120)
+        $g.DrawArc($arcPen, 34, 30, 16, 16, 210, 120)
+        $g.FillEllipse($dotBrush, 39, 36, 6, 6)
+    } finally {
+        $linePen.Dispose()
+        $badgeBg.Dispose()
+        $badgeBorder.Dispose()
+        $arcPen.Dispose()
+        $dotBrush.Dispose()
+    }
 })
-$form.Controls.Add($header)
 
 $title = New-Object System.Windows.Forms.Label
-$title.Text = 'ProjectivyBridge Lab'; $title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 16, [System.Drawing.FontStyle]::Bold)
-$title.ForeColor = [System.Drawing.Color]::White; $title.Location = New-Object System.Drawing.Point(24,14); $title.Size = New-Object System.Drawing.Size(420,30)
+$title.Text = 'ProjectivyBridge Lab'
+$title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 15.5, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = [System.Drawing.Color]::White
+$title.Location = New-Object System.Drawing.Point(74, 15)
+$title.Size = New-Object System.Drawing.Size(420, 28)
+
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = 'Diagnóstico passivo Fire TV · ADB + Sonda Android'; $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(148,163,184); $subtitle.Location = New-Object System.Drawing.Point(25,47); $subtitle.Size = New-Object System.Drawing.Size(540,22)
+$subtitle.Text = 'Diagnóstico passivo Fire TV · ADB + Sonda Android'
+$subtitle.ForeColor = $textMuted
+$subtitle.Location = New-Object System.Drawing.Point(75, 44)
+$subtitle.Size = New-Object System.Drawing.Size(520, 20)
+
 $version = New-Object System.Windows.Forms.Label
-$version.Text = 'v0.2.7'; $version.ForeColor = $accentBlue; $version.Font = New-Object System.Drawing.Font('Consolas', 10, [System.Drawing.FontStyle]::Bold)
-$version.Location = New-Object System.Drawing.Point(940,26); $version.Size = New-Object System.Drawing.Size(100,24); $version.TextAlign = 'MiddleRight'; $version.Anchor = 'Top,Right'
-$header.Controls.AddRange(@($title,$subtitle,$version))
+$version.Text = 'v0.2.8'
+$version.ForeColor = $accentBlue
+$version.Font = New-Object System.Drawing.Font('Consolas', 10.5, [System.Drawing.FontStyle]::Bold)
+$version.Dock = 'Right'
+$version.Width = 96
+$version.Padding = New-Object System.Windows.Forms.Padding(0, 0, 22, 0)
+$version.TextAlign = 'MiddleRight'
 
-$lblDevice = New-Object System.Windows.Forms.Label; $lblDevice.Text = 'Dispositivo ADB'; $lblDevice.Location = New-Object System.Drawing.Point(24,100); $lblDevice.Size = New-Object System.Drawing.Size(140,20); $lblDevice.ForeColor = [System.Drawing.Color]::FromArgb(148,163,184)
-$script:lblProbeState = New-Object System.Windows.Forms.Label; $script:lblProbeState.Text = 'Sonda: —'; $script:lblProbeState.Location = New-Object System.Drawing.Point(170,100); $script:lblProbeState.Size = New-Object System.Drawing.Size(340,20); $script:lblProbeState.ForeColor = $accentBlue
-$script:comboDevices = New-Object System.Windows.Forms.ComboBox; $script:comboDevices.DropDownStyle = 'DropDownList'; $script:comboDevices.Location = New-Object System.Drawing.Point(24,124); $script:comboDevices.Size = New-Object System.Drawing.Size(510,30); $script:comboDevices.Anchor = 'Top,Left,Right'; $script:comboDevices.BackColor = $bgSurface; $script:comboDevices.ForeColor = [System.Drawing.Color]::White; $script:comboDevices.FlatStyle = 'Flat'
-$btnRefresh = New-Object System.Windows.Forms.Button; $btnRefresh.Text = 'Atualizar'; $btnRefresh.Location = New-Object System.Drawing.Point(544,122); $btnRefresh.Size = New-Object System.Drawing.Size(92,32); $btnRefresh.Anchor = 'Top,Right'; Set-ButtonStyle $btnRefresh $btnBase $btnHover $borderSubtle
-$btnConnect = New-Object System.Windows.Forms.Button; $btnConnect.Text = 'Conectar IP'; $btnConnect.Location = New-Object System.Drawing.Point(644,122); $btnConnect.Size = New-Object System.Drawing.Size(104,32); $btnConnect.Anchor = 'Top,Right'; Set-ButtonStyle $btnConnect $btnBase $btnHover $borderSubtle
-$btnLocate = New-Object System.Windows.Forms.Button; $btnLocate.Text = 'Localizar ADB'; $btnLocate.Location = New-Object System.Drawing.Point(756,122); $btnLocate.Size = New-Object System.Drawing.Size(112,32); $btnLocate.Anchor = 'Top,Right'; Set-ButtonStyle $btnLocate $btnBase $btnHover $borderSubtle
-$btnDownload = New-Object System.Windows.Forms.Button; $btnDownload.Text = 'Baixar ADB'; $btnDownload.Location = New-Object System.Drawing.Point(876,122); $btnDownload.Size = New-Object System.Drawing.Size(106,32); $btnDownload.Anchor = 'Top,Right'; Set-ButtonStyle $btnDownload $btnBase $btnHover $borderSubtle
-$btnOpenReports = New-Object System.Windows.Forms.Button; $btnOpenReports.Text = 'Relatórios'; $btnOpenReports.Location = New-Object System.Drawing.Point(990,122); $btnOpenReports.Size = New-Object System.Drawing.Size(90,32); $btnOpenReports.Anchor = 'Top,Right'; Set-ButtonStyle $btnOpenReports $btnBase $btnHover $borderSubtle
-$form.Controls.AddRange(@($lblDevice,$script:lblProbeState,$script:comboDevices,$btnRefresh,$btnConnect,$btnLocate,$btnDownload,$btnOpenReports))
+$header.Controls.AddRange(@($version, $title, $subtitle))
 
-$card = New-Object System.Windows.Forms.Panel
-$card.Location = New-Object System.Drawing.Point(24,174); $card.Size = New-Object System.Drawing.Size(1016,158); $card.BackColor = $bgSurface; $card.Anchor = 'Top,Left,Right'
-$card.Add_Paint({
+# Footer (Dock Bottom)
+$footerPanel = New-Object System.Windows.Forms.Panel
+$footerPanel.Dock = 'Bottom'
+$footerPanel.Height = 30
+$footerPanel.Padding = New-Object System.Windows.Forms.Padding(22, 0, 22, 8)
+$footerPanel.BackColor = $bgCanvas
+
+$footerLeft = New-Object System.Windows.Forms.Label
+$footerLeft.Text = 'Saída: %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios'
+$footerLeft.Dock = 'Left'
+$footerLeft.Width = 560
+$footerLeft.ForeColor = [System.Drawing.Color]::FromArgb(132, 149, 170)
+$footerLeft.TextAlign = 'MiddleLeft'
+
+$footerRight = New-Object System.Windows.Forms.Label
+$footerRight.Text = 'Passivo · Sem root · Sem alteração do sistema'
+$footerRight.Dock = 'Right'
+$footerRight.Width = 340
+$footerRight.ForeColor = [System.Drawing.Color]::FromArgb(100, 116, 139)
+$footerRight.TextAlign = 'MiddleRight'
+$footerPanel.Controls.AddRange(@($footerRight, $footerLeft))
+
+# Main layout table (Dock Fill)
+$main = New-Object System.Windows.Forms.TableLayoutPanel
+$main.Dock = 'Fill'
+$main.Padding = New-Object System.Windows.Forms.Padding(22, 14, 22, 8)
+$main.ColumnCount = 1
+$main.RowCount = 5
+[void]$main.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 62)))   # Row 0: Device bar
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 174)))  # Row 1: Capture card
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 44)))   # Row 2: Actions + Status
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 32)))   # Row 3: Log header
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))   # Row 4: Log body
+Set-DoubleBuffered $main
+
+# Row 0: Device & ADB Controls
+$devSection = New-Object System.Windows.Forms.TableLayoutPanel
+$devSection.Dock = 'Fill'
+$devSection.Margin = New-Object System.Windows.Forms.Padding(0)
+$devSection.ColumnCount = 1
+$devSection.RowCount = 2
+[void]$devSection.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$devSection.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 22)))
+[void]$devSection.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 36)))
+
+$devLabelsRow = New-Object System.Windows.Forms.Panel
+$devLabelsRow.Dock = 'Fill'
+$devLabelsRow.Margin = New-Object System.Windows.Forms.Padding(0)
+$lblDevice = New-Object System.Windows.Forms.Label
+$lblDevice.Text = 'Dispositivo ADB'
+$lblDevice.Location = New-Object System.Drawing.Point(0, 1)
+$lblDevice.Size = New-Object System.Drawing.Size(130, 18)
+$lblDevice.ForeColor = $textMuted
+$script:lblProbeState = New-Object System.Windows.Forms.Label
+$script:lblProbeState.Text = 'Sonda: —'
+$script:lblProbeState.Location = New-Object System.Drawing.Point(138, 1)
+$script:lblProbeState.Size = New-Object System.Drawing.Size(340, 18)
+$script:lblProbeState.ForeColor = $accentBlue
+$devLabelsRow.Controls.AddRange(@($lblDevice, $script:lblProbeState))
+
+$devControlsRow = New-Object System.Windows.Forms.TableLayoutPanel
+$devControlsRow.Dock = 'Fill'
+$devControlsRow.Margin = New-Object System.Windows.Forms.Padding(0)
+$devControlsRow.ColumnCount = 6
+$devControlsRow.RowCount = 1
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$devControlsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$devControlsRow.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+
+$comboWrap = New-Object System.Windows.Forms.Panel
+$comboWrap.Dock = 'Fill'
+$comboWrap.Margin = New-Object System.Windows.Forms.Padding(0, 2, 8, 2)
+$comboWrap.Padding = New-Object System.Windows.Forms.Padding(1)
+$comboWrap.BackColor = $borderSubtle
+Set-DoubleBuffered $comboWrap
+
+$script:comboDevices = New-Object System.Windows.Forms.ComboBox
+$script:comboDevices.Dock = 'Fill'
+$script:comboDevices.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+Enable-DarkComboBox $script:comboDevices $bgSurface $btnHover
+$comboWrap.Controls.Add($script:comboDevices)
+
+$btnRefresh = New-Object System.Windows.Forms.Button; $btnRefresh.Text = 'Atualizar'; $btnRefresh.Size = New-Object System.Drawing.Size(92, 32); $btnRefresh.Margin = New-Object System.Windows.Forms.Padding(0, 1, 6, 1); Set-ButtonStyle $btnRefresh $btnBase $btnHover $borderSubtle
+$btnConnect = New-Object System.Windows.Forms.Button; $btnConnect.Text = 'Conectar IP'; $btnConnect.Size = New-Object System.Drawing.Size(100, 32); $btnConnect.Margin = New-Object System.Windows.Forms.Padding(0, 1, 6, 1); Set-ButtonStyle $btnConnect $btnBase $btnHover $borderSubtle
+$btnLocate = New-Object System.Windows.Forms.Button; $btnLocate.Text = 'Localizar ADB'; $btnLocate.Size = New-Object System.Drawing.Size(108, 32); $btnLocate.Margin = New-Object System.Windows.Forms.Padding(0, 1, 6, 1); Set-ButtonStyle $btnLocate $btnBase $btnHover $borderSubtle
+$btnDownload = New-Object System.Windows.Forms.Button; $btnDownload.Text = 'Baixar ADB'; $btnDownload.Size = New-Object System.Drawing.Size(100, 32); $btnDownload.Margin = New-Object System.Windows.Forms.Padding(0, 1, 6, 1); Set-ButtonStyle $btnDownload $btnBase $btnHover $borderSubtle
+$btnOpenReports = New-Object System.Windows.Forms.Button; $btnOpenReports.Text = 'Relatórios'; $btnOpenReports.Size = New-Object System.Drawing.Size(96, 32); $btnOpenReports.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 1); Set-ButtonStyle $btnOpenReports $btnBase $btnHover $borderSubtle
+
+$devControlsRow.Controls.Add($comboWrap, 0, 0)
+$devControlsRow.Controls.Add($btnRefresh, 1, 0)
+$devControlsRow.Controls.Add($btnConnect, 2, 0)
+$devControlsRow.Controls.Add($btnLocate, 3, 0)
+$devControlsRow.Controls.Add($btnDownload, 4, 0)
+$devControlsRow.Controls.Add($btnOpenReports, 5, 0)
+
+$devSection.Controls.Add($devLabelsRow, 0, 0)
+$devSection.Controls.Add($devControlsRow, 0, 1)
+
+# Row 1: Captura HOME Card (DoubleBuffered + SizeChanged Invalidate = zero resize artifacts)
+$script:card = New-Object System.Windows.Forms.Panel
+$script:card.Dock = 'Fill'
+$script:card.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 8)
+$script:card.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
+$script:card.BackColor = $bgSurface
+Set-DoubleBuffered $script:card
+$script:card.Add_SizeChanged({ param($s, $e) $s.Invalidate() })
+$script:card.Add_Paint({
     param($s, $e)
-    $pen = New-Object System.Drawing.Pen($borderSubtle, 1)
-    $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
-    $pen.Dispose()
+    $borderPen = New-Object System.Drawing.Pen($borderSubtle, 1)
+    $stripeColor = if ($script:Capture) { [System.Drawing.Color]::FromArgb(251, 191, 36) } else { [System.Drawing.Color]::FromArgb(56, 189, 248) }
+    $stripeBrush = New-Object System.Drawing.SolidBrush($stripeColor)
+    try {
+        $e.Graphics.DrawRectangle($borderPen, 0, 0, $s.Width - 1, $s.Height - 1)
+        $e.Graphics.FillRectangle($stripeBrush, 0, 0, 4, $s.Height)
+    } finally {
+        $borderPen.Dispose()
+        $stripeBrush.Dispose()
+    }
 })
-$form.Controls.Add($card)
-$cardTitle = New-Object System.Windows.Forms.Label; $cardTitle.Text = 'Captura HOME'; $cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold); $cardTitle.Location = New-Object System.Drawing.Point(18,16); $cardTitle.Size = New-Object System.Drawing.Size(220,26)
-$cardText = New-Object System.Windows.Forms.Label; $cardText.Text = "Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.`r`nCaptura passiva: getevent, logcat, focus-live, dumpsys e registros da Sonda."; $cardText.Location = New-Object System.Drawing.Point(18,48); $cardText.Size = New-Object System.Drawing.Size(640,48); $cardText.ForeColor = [System.Drawing.Color]::FromArgb(183,198,216)
-$script:lblCaptureTimer = New-Object System.Windows.Forms.Label; $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.Font = New-Object System.Drawing.Font('Consolas', 13, [System.Drawing.FontStyle]::Bold); $script:lblCaptureTimer.Location = New-Object System.Drawing.Point(18,108); $script:lblCaptureTimer.Size = New-Object System.Drawing.Size(180,28); $script:lblCaptureTimer.ForeColor = $accentBlue
-$script:btnStart = New-Object System.Windows.Forms.Button; $script:btnStart.Text = 'Iniciar sessão'; $script:btnStart.Location = New-Object System.Drawing.Point(680,100); $script:btnStart.Size = New-Object System.Drawing.Size(140,38); $script:btnStart.Anchor = 'Top,Right'
-Set-ButtonStyle $script:btnStart ([System.Drawing.Color]::FromArgb(31,130,99)) ([System.Drawing.Color]::FromArgb(38,155,118)) ([System.Drawing.Color]::FromArgb(52,180,138))
-$script:btnStop = New-Object System.Windows.Forms.Button; $script:btnStop.Text = 'Finalizar e gerar relatório'; $script:btnStop.Location = New-Object System.Drawing.Point(828,100); $script:btnStop.Size = New-Object System.Drawing.Size(170,38); $script:btnStop.Enabled = $false; $script:btnStop.Anchor = 'Top,Right'
-Set-ButtonStyle $script:btnStop ([System.Drawing.Color]::FromArgb(158,63,63)) ([System.Drawing.Color]::FromArgb(185,75,75)) ([System.Drawing.Color]::FromArgb(205,92,92))
-$card.Controls.AddRange(@($cardTitle,$cardText,$script:lblCaptureTimer,$script:btnStart,$script:btnStop))
 
-$btnSnapshot = New-Object System.Windows.Forms.Button; $btnSnapshot.Text = 'Snapshot'; $btnSnapshot.Location = New-Object System.Drawing.Point(24,348); $btnSnapshot.Size = New-Object System.Drawing.Size(102,34); Set-ButtonStyle $btnSnapshot $btnBase $btnHover $borderSubtle
-$btnCompare = New-Object System.Windows.Forms.Button; $btnCompare.Text = 'Comparar 2.8.2 × 2.9.0'; $btnCompare.Location = New-Object System.Drawing.Point(134,348); $btnCompare.Size = New-Object System.Drawing.Size(166,34); Set-ButtonStyle $btnCompare $btnBase $btnHover $borderSubtle
-$btnInstallProbe = New-Object System.Windows.Forms.Button; $btnInstallProbe.Text = 'Instalar Sonda APK'; $btnInstallProbe.Location = New-Object System.Drawing.Point(308,348); $btnInstallProbe.Size = New-Object System.Drawing.Size(142,34); Set-ButtonStyle $btnInstallProbe ([System.Drawing.Color]::FromArgb(31,105,120)) ([System.Drawing.Color]::FromArgb(40,126,144)) ([System.Drawing.Color]::FromArgb(56,154,174))
-$btnOpenProbe = New-Object System.Windows.Forms.Button; $btnOpenProbe.Text = 'Abrir Sonda'; $btnOpenProbe.Location = New-Object System.Drawing.Point(458,348); $btnOpenProbe.Size = New-Object System.Drawing.Size(106,34); Set-ButtonStyle $btnOpenProbe ([System.Drawing.Color]::FromArgb(31,105,120)) ([System.Drawing.Color]::FromArgb(40,126,144)) ([System.Drawing.Color]::FromArgb(56,154,174))
-$btnMark = New-Object System.Windows.Forms.Button; $btnMark.Text = 'Marcar evento'; $btnMark.Location = New-Object System.Drawing.Point(572,348); $btnMark.Size = New-Object System.Drawing.Size(116,34); Set-ButtonStyle $btnMark ([System.Drawing.Color]::FromArgb(95,74,132)) ([System.Drawing.Color]::FromArgb(115,91,158)) ([System.Drawing.Color]::FromArgb(139,112,186))
-$script:lblStatus = New-Object System.Windows.Forms.Label; $script:lblStatus.Text = 'Verificando ADB...'; $script:lblStatus.Location = New-Object System.Drawing.Point(700,355); $script:lblStatus.Size = New-Object System.Drawing.Size(340,22); $script:lblStatus.Anchor = 'Top,Left,Right'; $script:lblStatus.ForeColor = $accentBlue
-$form.Controls.AddRange(@($btnSnapshot,$btnCompare,$btnInstallProbe,$btnOpenProbe,$btnMark,$script:lblStatus))
+$cardGrid = New-Object System.Windows.Forms.TableLayoutPanel
+$cardGrid.Dock = 'Fill'
+$cardGrid.ColumnCount = 2
+$cardGrid.RowCount = 2
+[void]$cardGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$cardGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 360)))
+[void]$cardGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$cardGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48)))
+Set-DoubleBuffered $cardGrid
 
-$logLabel = New-Object System.Windows.Forms.Label; $logLabel.Text = 'Atividade do laboratório'; $logLabel.Location = New-Object System.Drawing.Point(24,402); $logLabel.Size = New-Object System.Drawing.Size(260,22); $logLabel.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
-$btnClearLog = New-Object System.Windows.Forms.Button; $btnClearLog.Text = 'Limpar log'; $btnClearLog.Location = New-Object System.Drawing.Point(948,398); $btnClearLog.Size = New-Object System.Drawing.Size(92,26); $btnClearLog.Anchor = 'Top,Right'; Set-ButtonStyle $btnClearLog $btnBase $btnHover $borderSubtle
-$script:txtLog = New-Object System.Windows.Forms.RichTextBox; $script:txtLog.Location = New-Object System.Drawing.Point(24,430); $script:txtLog.Size = New-Object System.Drawing.Size(1016,255); $script:txtLog.Anchor = 'Top,Bottom,Left,Right'; $script:txtLog.ReadOnly = $true; $script:txtLog.BackColor = [System.Drawing.Color]::FromArgb(11,16,24); $script:txtLog.ForeColor = [System.Drawing.Color]::FromArgb(206,221,238); $script:txtLog.BorderStyle = 'FixedSingle'; $script:txtLog.Font = New-Object System.Drawing.Font('Consolas', 9.5)
-$footer = New-Object System.Windows.Forms.Label; $footer.Text = 'Saída: %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios'; $footer.Location = New-Object System.Drawing.Point(24,696); $footer.Size = New-Object System.Drawing.Size(900,20); $footer.ForeColor = [System.Drawing.Color]::FromArgb(132,149,170); $footer.Anchor = 'Bottom,Left'
-$form.Controls.AddRange(@($logLabel,$btnClearLog,$script:txtLog,$footer))
+$cardInfoPanel = New-Object System.Windows.Forms.Panel
+$cardInfoPanel.Dock = 'Fill'
+$cardInfoPanel.Padding = New-Object System.Windows.Forms.Padding(0, 0, 12, 0)
+
+$cardText = New-Object System.Windows.Forms.Label
+$cardText.Text = "Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.`r`nCaptura passiva: getevent, logcat, focus-live, dumpsys e registros da Sonda."
+$cardText.Dock = 'Fill'
+$cardText.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+$cardText.ForeColor = [System.Drawing.Color]::FromArgb(183, 198, 216)
+
+$cardTitle = New-Object System.Windows.Forms.Label
+$cardTitle.Text = 'Captura HOME'
+$cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold)
+$cardTitle.ForeColor = [System.Drawing.Color]::White
+$cardTitle.Dock = 'Top'
+$cardTitle.Height = 26
+
+$cardInfoPanel.Controls.Add($cardText)
+$cardInfoPanel.Controls.Add($cardTitle)
+
+$scenarioPanel = New-Object System.Windows.Forms.Panel
+$scenarioPanel.Dock = 'Fill'
+$lblScenario = New-Object System.Windows.Forms.Label
+$lblScenario.Text = 'Cenário do teste'
+$lblScenario.Location = New-Object System.Drawing.Point(8, 2)
+$lblScenario.Size = New-Object System.Drawing.Size(200, 18)
+$lblScenario.ForeColor = $textMuted
+
+$scenarioWrap = New-Object System.Windows.Forms.Panel
+$scenarioWrap.Location = New-Object System.Drawing.Point(8, 24)
+$scenarioWrap.Size = New-Object System.Drawing.Size(344, 28)
+$scenarioWrap.Padding = New-Object System.Windows.Forms.Padding(1)
+$scenarioWrap.BackColor = $borderSubtle
+
+$script:comboScenario = New-Object System.Windows.Forms.ComboBox
+$script:comboScenario.Dock = 'Fill'
+$script:comboScenario.Font = New-Object System.Drawing.Font('Segoe UI', 9.2)
+Enable-DarkComboBox $script:comboScenario $bgSurface $btnHover
+[void]$script:comboScenario.Items.AddRange(@(
+    'Livre (sem cenário fixo)',
+    '1 · HOME 1x (em outro app)',
+    '2 · HOME 2x rápido',
+    '3 · HOME já no Projectivy',
+    '4 · HOME pós-repouso',
+    '5 · HOME ao abrir/fechar app'
+))
+$script:comboScenario.SelectedIndex = 0
+$scenarioWrap.Controls.Add($script:comboScenario)
+$scenarioPanel.Controls.AddRange(@($lblScenario, $scenarioWrap))
+
+$timerPanel = New-Object System.Windows.Forms.Panel
+$timerPanel.Dock = 'Fill'
+$script:lblCaptureTimer = New-Object System.Windows.Forms.Label
+$script:lblCaptureTimer.Text = '00:00 / 02:00'
+$script:lblCaptureTimer.Font = New-Object System.Drawing.Font('Consolas', 13, [System.Drawing.FontStyle]::Bold)
+$script:lblCaptureTimer.Location = New-Object System.Drawing.Point(0, 6)
+$script:lblCaptureTimer.Size = New-Object System.Drawing.Size(160, 26)
+$script:lblCaptureTimer.ForeColor = $accentBlue
+
+$script:captureProgress = New-Object System.Windows.Forms.Panel
+$script:captureProgress.Location = New-Object System.Drawing.Point(168, 16)
+$script:captureProgress.Size = New-Object System.Drawing.Size(420, 8)
+$script:captureProgress.Anchor = 'Left,Right'
+$script:captureProgress.BackColor = $bgLog
+Set-DoubleBuffered $script:captureProgress
+$script:captureProgress.Add_SizeChanged({ param($s, $e) $s.Invalidate() })
+$script:captureProgress.Add_Paint({
+    param($s, $e)
+    $borderPen = New-Object System.Drawing.Pen($borderSubtle, 1)
+    $fillColor = if ($script:Capture) { [System.Drawing.Color]::FromArgb(251, 191, 36) } else { [System.Drawing.Color]::FromArgb(56, 189, 248) }
+    $fillBrush = New-Object System.Drawing.SolidBrush($fillColor)
+    try {
+        $ratio = if ($script:MaxCaptureSeconds -gt 0) { [Math]::Min(1.0, [double]$script:ElapsedSeconds / [double]$script:MaxCaptureSeconds) } else { 0.0 }
+        $fillW = [int][Math]::Round($s.Width * $ratio)
+        if ($fillW -gt 0) { $e.Graphics.FillRectangle($fillBrush, 0, 0, $fillW, $s.Height) }
+        $e.Graphics.DrawRectangle($borderPen, 0, 0, $s.Width - 1, $s.Height - 1)
+    } finally {
+        $borderPen.Dispose()
+        $fillBrush.Dispose()
+    }
+})
+$timerPanel.Controls.AddRange(@($script:lblCaptureTimer, $script:captureProgress))
+
+$captureButtonsPanel = New-Object System.Windows.Forms.FlowLayoutPanel
+$captureButtonsPanel.Dock = 'Fill'
+$captureButtonsPanel.FlowDirection = 'RightToLeft'
+$captureButtonsPanel.WrapContents = $false
+$captureButtonsPanel.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+
+$script:btnStop = New-Object System.Windows.Forms.Button
+$script:btnStop.Text = 'Finalizar e gerar relatório'
+$script:btnStop.Size = New-Object System.Drawing.Size(188, 38)
+$script:btnStop.Enabled = $false
+$script:btnStop.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
+Set-ButtonStyle $script:btnStop ([System.Drawing.Color]::FromArgb(158, 63, 63)) ([System.Drawing.Color]::FromArgb(185, 75, 75)) ([System.Drawing.Color]::FromArgb(205, 92, 92))
+
+$script:btnStart = New-Object System.Windows.Forms.Button
+$script:btnStart.Text = 'Iniciar sessão'
+$script:btnStart.Size = New-Object System.Drawing.Size(142, 38)
+$script:btnStart.Margin = New-Object System.Windows.Forms.Padding(0)
+Set-ButtonStyle $script:btnStart ([System.Drawing.Color]::FromArgb(31, 130, 99)) ([System.Drawing.Color]::FromArgb(38, 155, 118)) ([System.Drawing.Color]::FromArgb(52, 180, 138))
+
+$captureButtonsPanel.Controls.Add($script:btnStop)
+$captureButtonsPanel.Controls.Add($script:btnStart)
+
+$cardGrid.Controls.Add($cardInfoPanel, 0, 0)
+$cardGrid.Controls.Add($scenarioPanel, 1, 0)
+$cardGrid.Controls.Add($timerPanel, 0, 1)
+$cardGrid.Controls.Add($captureButtonsPanel, 1, 1)
+$script:card.Controls.Add($cardGrid)
+
+# Row 2: Actions Toolbar + Status
+$actionsRow = New-Object System.Windows.Forms.TableLayoutPanel
+$actionsRow.Dock = 'Fill'
+$actionsRow.Margin = New-Object System.Windows.Forms.Padding(0, 2, 0, 2)
+$actionsRow.ColumnCount = 2
+$actionsRow.RowCount = 1
+[void]$actionsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$actionsRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$actionsRow.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+
+$actionsFlow = New-Object System.Windows.Forms.FlowLayoutPanel
+$actionsFlow.AutoSize = $true
+$actionsFlow.WrapContents = $false
+$actionsFlow.Margin = New-Object System.Windows.Forms.Padding(0)
+
+$btnSnapshot = New-Object System.Windows.Forms.Button; $btnSnapshot.Text = 'Snapshot'; $btnSnapshot.Size = New-Object System.Drawing.Size(100, 34); $btnSnapshot.Margin = New-Object System.Windows.Forms.Padding(0, 2, 6, 2); Set-ButtonStyle $btnSnapshot $btnBase $btnHover $borderSubtle
+$btnCompare = New-Object System.Windows.Forms.Button; $btnCompare.Text = 'Comparar 2.8.2 × 2.9.0'; $btnCompare.Size = New-Object System.Drawing.Size(168, 34); $btnCompare.Margin = New-Object System.Windows.Forms.Padding(0, 2, 6, 2); Set-ButtonStyle $btnCompare $btnBase $btnHover $borderSubtle
+$btnInstallProbe = New-Object System.Windows.Forms.Button; $btnInstallProbe.Text = 'Instalar Sonda APK'; $btnInstallProbe.Size = New-Object System.Drawing.Size(142, 34); $btnInstallProbe.Margin = New-Object System.Windows.Forms.Padding(0, 2, 6, 2); Set-ButtonStyle $btnInstallProbe ([System.Drawing.Color]::FromArgb(31, 105, 120)) ([System.Drawing.Color]::FromArgb(40, 126, 144)) ([System.Drawing.Color]::FromArgb(56, 154, 174))
+$btnOpenProbe = New-Object System.Windows.Forms.Button; $btnOpenProbe.Text = 'Abrir Sonda'; $btnOpenProbe.Size = New-Object System.Drawing.Size(104, 34); $btnOpenProbe.Margin = New-Object System.Windows.Forms.Padding(0, 2, 6, 2); Set-ButtonStyle $btnOpenProbe ([System.Drawing.Color]::FromArgb(31, 105, 120)) ([System.Drawing.Color]::FromArgb(40, 126, 144)) ([System.Drawing.Color]::FromArgb(56, 154, 174))
+$btnMark = New-Object System.Windows.Forms.Button; $btnMark.Text = 'Marcar evento'; $btnMark.Size = New-Object System.Drawing.Size(116, 34); $btnMark.Margin = New-Object System.Windows.Forms.Padding(0, 2, 6, 2); Set-ButtonStyle $btnMark ([System.Drawing.Color]::FromArgb(95, 74, 132)) ([System.Drawing.Color]::FromArgb(115, 91, 158)) ([System.Drawing.Color]::FromArgb(139, 112, 186))
+$actionsFlow.Controls.AddRange(@($btnSnapshot, $btnCompare, $btnInstallProbe, $btnOpenProbe, $btnMark))
+
+$script:lblStatus = New-Object System.Windows.Forms.Label
+$script:lblStatus.Text = 'Verificando ADB...'
+$script:lblStatus.Dock = 'Fill'
+$script:lblStatus.AutoEllipsis = $true
+$script:lblStatus.TextAlign = 'MiddleRight'
+$script:lblStatus.ForeColor = $accentBlue
+
+$actionsRow.Controls.Add($actionsFlow, 0, 0)
+$actionsRow.Controls.Add($script:lblStatus, 1, 0)
+
+# Row 3: Log Header
+$logHeader = New-Object System.Windows.Forms.Panel
+$logHeader.Dock = 'Fill'
+$logHeader.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+
+$logLabel = New-Object System.Windows.Forms.Label
+$logLabel.Text = 'Atividade do laboratório'
+$logLabel.Dock = 'Left'
+$logLabel.Width = 240
+$logLabel.TextAlign = 'BottomLeft'
+$logLabel.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
+
+$logTools = New-Object System.Windows.Forms.FlowLayoutPanel
+$logTools.Dock = 'Right'
+$logTools.Width = 200
+$logTools.FlowDirection = 'RightToLeft'
+$logTools.WrapContents = $false
+
+$btnClearLog = New-Object System.Windows.Forms.Button; $btnClearLog.Text = 'Limpar log'; $btnClearLog.Size = New-Object System.Drawing.Size(92, 26); $btnClearLog.Margin = New-Object System.Windows.Forms.Padding(6, 0, 0, 0); Set-ButtonStyle $btnClearLog $btnBase $btnHover $borderSubtle
+$btnCopyLog = New-Object System.Windows.Forms.Button; $btnCopyLog.Text = 'Copiar log'; $btnCopyLog.Size = New-Object System.Drawing.Size(92, 26); $btnCopyLog.Margin = New-Object System.Windows.Forms.Padding(0); Set-ButtonStyle $btnCopyLog $btnBase $btnHover $borderSubtle
+$logTools.Controls.Add($btnClearLog)
+$logTools.Controls.Add($btnCopyLog)
+$logHeader.Controls.AddRange(@($logTools, $logLabel))
+
+# Row 4: Log Container (1px dark border panel around borderless RichTextBox)
+$logWrap = New-Object System.Windows.Forms.Panel
+$logWrap.Dock = 'Fill'
+$logWrap.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 2)
+$logWrap.Padding = New-Object System.Windows.Forms.Padding(1)
+$logWrap.BackColor = $borderSubtle
+Set-DoubleBuffered $logWrap
+
+$logInner = New-Object System.Windows.Forms.Panel
+$logInner.Dock = 'Fill'
+$logInner.Padding = New-Object System.Windows.Forms.Padding(8, 6, 8, 6)
+$logInner.BackColor = $bgLog
+
+$script:txtLog = New-Object System.Windows.Forms.RichTextBox
+$script:txtLog.Dock = 'Fill'
+$script:txtLog.ReadOnly = $true
+$script:txtLog.BorderStyle = 'None'
+$script:txtLog.BackColor = $bgLog
+$script:txtLog.ForeColor = [System.Drawing.Color]::FromArgb(206, 221, 238)
+$script:txtLog.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+$logInner.Controls.Add($script:txtLog)
+$logWrap.Controls.Add($logInner)
+
+$main.Controls.Add($devSection, 0, 0)
+$main.Controls.Add($script:card, 0, 1)
+$main.Controls.Add($actionsRow, 0, 2)
+$main.Controls.Add($logHeader, 0, 3)
+$main.Controls.Add($logWrap, 0, 4)
+
+$form.Controls.Add($main)
+$form.Controls.Add($footerPanel)
+$form.Controls.Add($header)
 
 $script:timerCapture = New-Object System.Windows.Forms.Timer
 $script:timerCapture.Interval = 1000
 $script:timerCapture.Add_Tick({
     $script:ElapsedSeconds++
     $script:lblCaptureTimer.Text = ('{0:mm\:ss} / 02:00' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds))
+    if ($script:captureProgress) { $script:captureProgress.Invalidate() }
     if ($script:ElapsedSeconds -ge $script:MaxCaptureSeconds) {
         Add-UiLog 'Limite de 120 segundos alcançado; encerrando sessão.' 'WARN'
         Finish-Capture
     }
 })
 
+$script:comboDevices.Add_SelectedIndexChanged({ Update-ProbeBadge })
 $btnRefresh.Add_Click({
     Refresh-AdbDevices
-    try {
-        $s = Get-SelectedDevice
-        if (Test-ProbeInstalled $s) { $script:lblProbeState.Text = 'Sonda: instalada' }
-        else { $script:lblProbeState.Text = 'Sonda: não instalada' }
-    } catch { $script:lblProbeState.Text = 'Sonda: —' }
+    Update-ProbeBadge
 })
 $btnConnect.Add_Click({ Connect-WifiDevice })
 $btnLocate.Add_Click({ Locate-Adb })
 $btnDownload.Add_Click({ Download-Adb })
 $btnOpenReports.Add_Click({ try { Start-Process explorer.exe -ArgumentList ('"' + $script:OutputRoot + '"') } catch { } })
 $btnClearLog.Add_Click({ $script:txtLog.Clear() })
+$btnCopyLog.Add_Click({
+    try {
+        if ($script:txtLog.TextLength -gt 0) {
+            [System.Windows.Forms.Clipboard]::SetText($script:txtLog.Text)
+            Set-Status 'Log copiado para a área de transferência.' 'SteelBlue'
+        }
+    } catch { }
+})
 $script:btnStart.Add_Click({ Start-Capture })
 $script:btnStop.Add_Click({ Finish-Capture })
 $btnSnapshot.Add_Click({ Take-StandaloneSnapshot })
 $btnCompare.Add_Click({ Compare-BridgeReferences })
-$btnInstallProbe.Add_Click({ Install-Probe })
+$btnInstallProbe.Add_Click({ Install-Probe; Update-ProbeBadge })
 $btnOpenProbe.Add_Click({ Open-Probe })
 $btnMark.Add_Click({ Add-EventMarker })
 $form.Add_FormClosing({ if ($script:Capture) { Finish-Capture } })
@@ -769,11 +1271,7 @@ $form.Add_Shown({
     $script:AdbPath = Find-Adb
     if ($script:AdbPath) { Add-UiLog "ADB encontrado: $script:AdbPath" } else { Add-UiLog 'ADB não localizado. Use Baixar ADB ou Localizar ADB.' 'WARN' }
     Refresh-AdbDevices
-    try {
-        $s = Get-SelectedDevice
-        if (Test-ProbeInstalled $s) { $script:lblProbeState.Text = 'Sonda: instalada' }
-        else { $script:lblProbeState.Text = 'Sonda: não instalada' }
-    } catch { }
+    Update-ProbeBadge
 })
 
 [void]$form.ShowDialog()
