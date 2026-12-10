@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Download, Search } from 'lucide-react';
 import type { CompareDiffResponse, CompareFileEntry, CompareResponse } from '../types.ts';
 
 function downloadText(filename: string, content: string) {
@@ -18,6 +19,7 @@ export const CompareVersionsTab: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'changed' | 'priority' | 'all'>('changed');
+  const [query, setQuery] = useState('');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffData, setDiffData] = useState<CompareDiffResponse | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -30,12 +32,10 @@ export const CompareVersionsTab: React.FC = () => {
         const json = await resp.json();
         if (!resp.ok) throw new Error(json.error || 'Erro ao comparar ZIPs.');
         setData(json);
-        const firstChanged = (json.files as CompareFileEntry[]).find(
-          (f) => f.status !== 'IGUAL' && f.isPriorityJava
-        ) || (json.files as CompareFileEntry[]).find((f) => f.status !== 'IGUAL');
-        if (firstChanged) {
-          setSelectedFile(firstChanged.relPath);
-        }
+        const firstChanged =
+          (json.files as CompareFileEntry[]).find((f) => f.status !== 'IGUAL' && f.isPriorityJava) ||
+          (json.files as CompareFileEntry[]).find((f) => f.status !== 'IGUAL');
+        if (firstChanged) setSelectedFile(firstChanged.relPath);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Erro desconhecido.');
       } finally {
@@ -61,74 +61,81 @@ export const CompareVersionsTab: React.FC = () => {
   }, [selectedFile]);
 
   if (loading) {
-    return (
-      <div className="rounded border border-[#2a384d] bg-[#192331] p-6 text-sm text-[#aebed2]">
-        Calculando hashes SHA-256 de ProjectivyBridge-2.8.2-revisado.zip vs ProjectivyBridge-2.9.0.zip...
-      </div>
-    );
+    return <div className="h-64 animate-pulse rounded-lg border border-[#1e293b] bg-[#111926]" />;
   }
 
   if (error || !data) {
     return (
-      <div className="rounded border border-[#7f1d1d] bg-[#2a1515] p-6 text-sm text-[#fca5a5]">
-        {error || 'Não foi possível carregar os arquivos de referência.'}
+      <div className="rounded-lg border border-[#7f1d1d] bg-[#2a1515] p-5 text-sm text-[#fca5a5]">
+        {error || 'Não foi possível carregar as referências.'}
       </div>
     );
   }
 
+  const q = query.trim().toLowerCase();
   const visibleFiles = data.files.filter((f) => {
-    if (filterMode === 'priority') return f.isPriorityJava;
-    if (filterMode === 'changed') return f.status !== 'IGUAL';
+    if (filterMode === 'priority' && !f.isPriorityJava) return false;
+    if (filterMode === 'changed' && f.status === 'IGUAL') return false;
+    if (q && !f.relPath.toLowerCase().includes(q)) return false;
     return true;
   });
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[#2a384d] bg-[#1c2635] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#1e293b] bg-[#111926] px-5 py-4">
         <div>
-          <h2 className="text-base font-bold text-white">COMPARAÇÃO ESTÁTICA DAS REFERÊNCIAS</h2>
-          <p className="mt-1 text-xs text-[#aebed2]">
-            {data.baseA} ({data.countA} arquivos) vs {data.baseB} ({data.countB} arquivos) •{' '}
-            <span className="font-semibold text-[#69bfff]">{data.changedCount} diferenças SHA-256</span>
-          </p>
+          <h2 className="text-sm font-semibold text-white">
+            {data.baseA} × {data.baseB}
+          </h2>
+          <div className="mt-0.5 text-xs text-[#94a3b8] tabular-nums">
+            {data.countA} arquivos em 2.8.2 · {data.countB} em 2.9.0 · {data.changedCount} diferenças SHA-256
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => downloadText('COMPARACAO.txt', data.summaryText)}
-            className="rounded bg-[#2f445c] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#3a5472]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#263549] bg-[#16202e] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1e2b3d]"
           >
-            Baixar COMPARACAO.txt
+            <Download className="h-3.5 w-3.5" /> COMPARACAO.txt
           </button>
           {diffData && (
             <button
               type="button"
               onClick={() => downloadText(`${diffData.relPath.replace(/\//g, '_')}.diff.txt`, diffData.patch)}
-              className="rounded border border-[#3a4d68] bg-[#243245] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#2f4159]"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#263549] bg-[#16202e] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1e2b3d]"
             >
-              Baixar .diff.txt
+              <Download className="h-3.5 w-3.5" /> .diff.txt
             </button>
           )}
         </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* File List */}
-        <div className="rounded border border-[#2a384d] bg-[#192331] p-3 lg:col-span-4">
-          <div className="mb-3 flex gap-1.5">
+        <div className="rounded-lg border border-[#1e293b] bg-[#111926] p-3 lg:col-span-4 space-y-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[#64748b]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar arquivo..."
+              className="w-full rounded-md border border-[#263549] bg-[#080d14] py-1.5 pr-3 pl-8 text-xs text-white focus:border-[#38bdf8] focus:outline-none"
+            />
+          </div>
+
+          <div className="flex gap-1 rounded-md bg-[#080d14] p-1 border border-[#1e293b]">
             {[
               { id: 'changed', label: `Diferentes (${data.changedCount})` },
-              { id: 'priority', label: 'Java Prioritários' },
+              { id: 'priority', label: 'Java core' },
               { id: 'all', label: `Todos (${data.files.length})` },
             ].map((btn) => (
               <button
                 key={btn.id}
                 type="button"
                 onClick={() => setFilterMode(btn.id as typeof filterMode)}
-                className={`rounded px-2.5 py-1 text-xs font-medium ${
-                  filterMode === btn.id
-                    ? 'bg-[#69bfff] text-[#0b1018]'
-                    : 'border border-[#32435b] bg-[#121822] text-[#aebed2]'
+                className={`flex-1 rounded px-2 py-1 text-[11px] font-medium transition whitespace-nowrap shrink-0 ${
+                  filterMode === btn.id ? 'bg-[#38bdf8] text-[#081018]' : 'text-[#94a3b8] hover:text-white'
                 }`}
               >
                 {btn.label}
@@ -136,7 +143,7 @@ export const CompareVersionsTab: React.FC = () => {
             ))}
           </div>
 
-          <div className="max-h-[520px] space-y-1 overflow-y-auto pr-1">
+          <div className="max-h-[520px] space-y-0.5 overflow-y-auto pr-1">
             {visibleFiles.map((file) => {
               const badgeColor =
                 file.status === 'ADICIONADO'
@@ -152,13 +159,11 @@ export const CompareVersionsTab: React.FC = () => {
                   type="button"
                   onClick={() => setSelectedFile(file.relPath)}
                   className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
-                    selectedFile === file.relPath
-                      ? 'bg-[#2a3b52] text-white'
-                      : 'text-[#ceddee] hover:bg-[#222f42]'
+                    selectedFile === file.relPath ? 'bg-[#1e2b3d] text-white' : 'text-[#cbd5e1] hover:bg-[#16202e]'
                   }`}
                 >
                   <span className="truncate font-mono">{file.relPath}</span>
-                  <span className={`ml-2 shrink-0 font-mono text-[10px] font-bold ${badgeColor}`}>
+                  <span className={`ml-2 shrink-0 font-mono text-[10px] font-semibold ${badgeColor}`}>
                     {file.status}
                   </span>
                 </button>
@@ -167,25 +172,27 @@ export const CompareVersionsTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Unified Diff Viewer */}
-        <div className="rounded border border-[#2a384d] bg-[#0b1018] p-3 lg:col-span-8">
+        <div className="rounded-lg border border-[#1e293b] bg-[#080d14] p-3 lg:col-span-8">
           {diffLoading || !diffData ? (
-            <div className="p-4 text-xs text-[#8da2bc]">Carregando diff...</div>
+            <div className="p-4 text-xs text-[#94a3b8]">Carregando diff...</div>
           ) : (
             <div>
               <div className="mb-2 flex items-center justify-between border-b border-[#1e293b] pb-2">
-                <span className="font-mono text-xs font-semibold text-[#69bfff]">{diffData.relPath}</span>
-                <span className="font-mono text-xs text-[#aebed2]">{diffData.status}</span>
+                <span className="font-mono text-xs font-semibold text-[#38bdf8]">{diffData.relPath}</span>
+                <span className="font-mono text-xs text-[#94a3b8]">{diffData.status}</span>
               </div>
-              <div className="max-h-[500px] overflow-auto font-mono text-xs leading-5">
+              <div className="max-h-[540px] overflow-auto font-mono text-xs leading-5">
                 {diffData.patch.split('\n').map((line, i) => {
-                  let cls = 'text-[#ceddee]';
+                  let cls = 'text-[#cbd5e1]';
                   if (line.startsWith('+') && !line.startsWith('+++')) cls = 'bg-[#122b1f] text-[#86efac]';
                   else if (line.startsWith('-') && !line.startsWith('---')) cls = 'bg-[#2d1619] text-[#fca5a5]';
-                  else if (line.startsWith('@@')) cls = 'text-[#69bfff]';
+                  else if (line.startsWith('@@')) cls = 'text-[#38bdf8]';
                   return (
-                    <div key={i} className={`whitespace-pre px-2 ${cls}`}>
-                      {line || ' '}
+                    <div key={i} className={`flex whitespace-pre ${cls}`}>
+                      <span className="w-10 shrink-0 select-none pr-2 text-right text-[#475569] tabular-nums">
+                        {i + 1}
+                      </span>
+                      <span className="flex-1 pr-2">{line || ' '}</span>
                     </div>
                   );
                 })}

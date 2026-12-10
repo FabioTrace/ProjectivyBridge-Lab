@@ -59,9 +59,16 @@ export interface DecodedHomeEvent {
   raw: string;
 }
 
+export interface WatchedProcessInfo {
+  process: string;
+  importance: number;
+  lru: number;
+}
+
 export interface ProbeEventRow {
   wall_time_ms: number;
   elapsed_realtime_ms: number;
+  uptime_ms?: number;
   source: string;
   type: string;
   package_name?: string;
@@ -72,7 +79,33 @@ export interface ProbeEventRow {
   probe_pss_kb?: number;
   low_memory?: boolean;
   device_uptime_ms?: number;
+  watched_processes?: WatchedProcessInfo[];
   rawData?: Record<string, unknown>;
+}
+
+export interface FocusSampleEntry {
+  uptimeSec?: number;
+  displayTime: string;
+  currentFocus?: string;
+  focusedApp?: string;
+  raw: string;
+}
+
+export interface LatencyMeasurement {
+  from: string;
+  to: string;
+  deltaMs: number;
+}
+
+export interface SessionDiagnostics {
+  clockOffsetMs: number | null;
+  clockDriftMs: number | null;
+  homePressCount: number;
+  measuredLatenciesMs: LatencyMeasurement[];
+  amazonFlashDetected: boolean;
+  amazonOccurrences: string[];
+  projectivyEventsCount: number;
+  keylayoutHints: string[];
 }
 
 export interface ClockSyncEntry {
@@ -95,7 +128,7 @@ export interface TimelineItem {
   id: string;
   orderMs: number;
   displayTime: string;
-  source: 'getevent' | 'logcat' | 'probe' | 'marker' | 'sync';
+  source: 'getevent' | 'logcat' | 'probe' | 'marker' | 'sync' | 'focus' | 'bridge';
   category: string;
   summary: string;
   detail?: string;
@@ -109,6 +142,8 @@ export interface SessionAnalysisResult {
   getLinesCount: number;
   decodedHomeCount: number;
   logLinesCount: number;
+  bridgeLinesCount: number;
+  focusSamplesCount: number;
   probeRowsCount: number;
   probeMemoryCount: number;
   probeAccessibilityCount: number;
@@ -116,9 +151,12 @@ export interface SessionAnalysisResult {
   decodedHome: DecodedHomeEvent[];
   getLines: string[];
   logLines: string[];
+  bridgeLines: string[];
+  focusSamples: FocusSampleEntry[];
   probeRows: ProbeEventRow[];
   clockSyncs: ClockSyncEntry[];
   eventMarkers: EventMarkerEntry[];
+  diagnostics: SessionDiagnostics;
   timeline: TimelineItem[];
   artifacts: {
     relatorioTxt: string;
@@ -126,6 +164,7 @@ export interface SessionAnalysisResult {
     homeEventsExtractTxt: string;
     homeEventDecodeTxt: string;
     focusEventsExtractTxt: string;
+    bridgeEventsExtractTxt: string;
     probeEventsCsv: string;
   };
   discoveredFiles: string[];

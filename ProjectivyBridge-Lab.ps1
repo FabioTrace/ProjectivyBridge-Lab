@@ -1,4 +1,4 @@
-﻿# ProjectivyBridge Lab 0.2.7
+# ProjectivyBridge Lab 0.2.7
 # Windows PowerShell 5.1+ | Read-only ADB diagnostics. No root, no settings changes.
 [CmdletBinding()]
 param()
@@ -103,9 +103,13 @@ function Invoke-AdbText {
     [void]$p.Start()
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-        try { $p.Kill() } catch { }
-        throw "ADB excedeu o limite de $TimeoutSeconds segundos: $($Arguments -join ' ')"
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while (-not $p.WaitForExit(120)) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if ([DateTime]::UtcNow -gt $deadline) {
+            try { $p.Kill() } catch { }
+            throw "ADB excedeu o limite de $TimeoutSeconds segundos: $($Arguments -join ' ')"
+        }
     }
     $stdout = $outTask.Result
     $stderr = $errTask.Result
@@ -379,8 +383,8 @@ function Start-Capture {
         $dir = Join-Path $script:OutputRoot ("HOME_" + $stamp)
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $script:Capture = [pscustomobject]@{
-            Serial = $serial; Dir = $dir; Started = Get-Date; Logcat = $null; Getevent = $null
-            LogcatErr = (Join-Path $dir 'logcat-stderr.txt'); GeteventErr = (Join-Path $dir 'getevent-stderr.txt')
+            Serial = $serial; Dir = $dir; Started = Get-Date; Logcat = $null; Getevent = $null; FocusPoll = $null
+            LogcatErr = (Join-Path $dir 'logcat-stderr.txt'); GeteventErr = (Join-Path $dir 'getevent-stderr.txt'); FocusErr = (Join-Path $dir 'focus-stderr.txt')
         }
         $connectionType = if ($serial -match ':\d+$') { 'ADB pela rede' } else { 'ADB USB/serial' }
         $meta = @(
@@ -398,10 +402,14 @@ function Start-Capture {
         Start-ProbeCapture -Serial $serial -SessionId $stamp
         $logPath = Join-Path $dir 'logcat-live.txt'
         $getPath = Join-Path $dir 'getevent-live.txt'
+        $focusPath = Join-Path $dir 'focus-live.txt'
         $logArgs = @('-s', $serial, 'logcat', '-v', 'monotonic', '-b', 'all', '-T', '1')
         $getArgs = @('-s', $serial, 'shell', 'getevent', '-lt')
+        $focusCmd = 'while true; do echo "UPTIME=$(cat /proc/uptime)"; dumpsys window windows | grep -E "mCurrentFocus|mFocusedApp"; sleep 0.5; done'
+        $focusArgs = @('-s', $serial, 'shell', 'sh', '-c', ('"' + $focusCmd.Replace('"', '\"') + '"'))
         $script:Capture.Logcat = Start-Process -FilePath $script:AdbPath -ArgumentList ($logArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $script:Capture.LogcatErr
         $script:Capture.Getevent = Start-Process -FilePath $script:AdbPath -ArgumentList ($getArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $getPath -RedirectStandardError $script:Capture.GeteventErr
+        $script:Capture.FocusPoll = Start-Process -FilePath $script:AdbPath -ArgumentList ($focusArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $focusPath -RedirectStandardError $script:Capture.FocusErr
         $script:ElapsedSeconds = 0
         $script:timerCapture.Start()
         $script:btnStart.Enabled = $false
@@ -416,6 +424,7 @@ function Start-Capture {
             $failedCapture = $script:Capture
             Stop-ProcessQuietly $failedCapture.Logcat
             Stop-ProcessQuietly $failedCapture.Getevent
+            Stop-ProcessQuietly $failedCapture.FocusPoll
             if ($script:ProbeSessionId) {
                 Stop-AndPull-Probe -Serial $failedCapture.Serial -Directory $failedCapture.Dir -SessionId $script:ProbeSessionId
                 $script:ProbeSessionId = $null
@@ -443,27 +452,42 @@ function Build-SessionReport {
     param([string]$Directory)
     $getPath = Join-Path $Directory 'getevent-live.txt'
     $logPath = Join-Path $Directory 'logcat-live.txt'
-    $getText = ''; $logText = ''
+    $focusPath = Join-Path $Directory 'focus-live.txt'
+    $syncPath = Join-Path $Directory 'clock-sync.jsonl'
+    $getText = ''; $logText = ''; $focusText = ''
     if (Test-Path $getPath) { $getText = [System.IO.File]::ReadAllText($getPath) }
     if (Test-Path $logPath) { $logText = [System.IO.File]::ReadAllText($logPath) }
+    if (Test-Path $focusPath) { $focusText = [System.IO.File]::ReadAllText($focusPath) }
     $getErr = ''; $logErr = ''
     if (Test-Path (Join-Path $Directory 'getevent-stderr.txt')) { $getErr = [System.IO.File]::ReadAllText((Join-Path $Directory 'getevent-stderr.txt')) }
     if (Test-Path (Join-Path $Directory 'logcat-stderr.txt')) { $logErr = [System.IO.File]::ReadAllText((Join-Path $Directory 'logcat-stderr.txt')) }
 
-    $getLines = @($getText -split "`r?`n" | Where-Object { $_ -match '(?i)KEY_HOME|KEYCODE_HOME|EV_KEY.*(0066|HOME)|\bHOME\b' })
+    $getLines = @($getText -split "`r?`n" | Where-Object { $_ -match '(?i)KEY_HOME|KEY_HOMEPAGE|KEYCODE_HOME|EV_KEY.*(0066|00ac|HOME)|\bHOME\b' })
     $logLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)KEYCODE_HOME|KEY_HOME|ActivityTaskManager|WindowManager|Displayed |START u\d|ResumedActivity|mCurrentFocus|InputDispatcher|PhoneWindowManager' })
+    $bridgeLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)ProjectivyBridge|RamGuardian|HomeLaunchPolicy|AlarmTuning|AlarmConfig|\bGuard\b' })
+    $amazonHits = @((($logText + "`n" + $focusText) -split "`r?`n") | Where-Object { $_ -match '(?i)com\.amazon\.tv\.launcher|com\.amazon\.firehomestarter' })
     $decodedHome = New-Object System.Collections.Generic.List[string]
     foreach ($line in ($getText -split "`r?`n")) {
         if ($line -match '^\s*\[\s*(?<ts>[0-9.]+)\]\s+(?:\S+:\s*)?EV_KEY\s+(?<code>\S+)\s+(?<value>\S+)') {
-            $ts = $matches['ts']; $code = $matches['code']; $value = $matches['value']; $isHome = ($code -match '(?i)KEY_HOME|^0*66$|^0x0*66$')
+            $ts = $matches['ts']; $code = $matches['code']; $value = $matches['value']; $isHome = ($code -match '(?i)KEY_HOME|KEY_HOMEPAGE|^0*66$|^0x0*66$|^0*102$|^0*ac$|^0x0*ac$|^0*172$')
             if ($isHome) {
                 $action = switch -Regex ($value) { '^(1|00000001|DOWN)$' { 'DOWN' ; break } '^(0|00000000|UP)$' { 'UP' ; break } '^(2|00000002|REPEAT)$' { 'REPEAT' ; break } default { 'VALOR=' + $value } }
                 $decodedHome.Add(($ts + ' | ' + $code + ' | ' + $action + ' | ' + $line))
             }
         }
     }
+    $clockOffsetNote = 'clock-sync indisponível'
+    if (Test-Path $syncPath) {
+        $syncRows = @([System.IO.File]::ReadAllLines($syncPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } | Where-Object { $_ -ne $null })
+        if ($syncRows.Count -gt 0 -and ($syncRows[0].device_proc_uptime -match '^([0-9.]+)')) {
+            $upMs = [double]$matches[1] * 1000.0
+            $offsetMs = [math]::Round([double]$syncRows[0].host_midpoint_utc_ms - $upMs)
+            $clockOffsetNote = "offset estimado host-uptime = $offsetMs ms ($($syncRows.Count) marcador(es))"
+        }
+    }
     $permissions = if ($getErr -match '(?i)permission denied|access denied|operation not permitted') { 'getevent bloqueado por permissão' } elseif ($getText.Length -gt 0) { 'getevent produziu dados (verificar conteúdo)' } else { 'getevent sem saída detectável' }
-    $homeFinding = if ($decodedHome.Count -gt 0) { 'Eventos EV_KEY candidatos a HOME foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.' } elseif ($getLines.Count -gt 0) { 'Linhas candidatas HOME foram encontradas, mas não foi possível decodificar uma sequência DOWN/UP com segurança.' } elseif ($permissions -match 'bloqueado') { 'Não foi possível ler os eventos brutos: permissão negada. Isso não prova que o controle não enviou HOME.' } else { 'Nenhuma linha HOME foi reconhecida automaticamente. A captura pode não ter exposto o evento ou o código pode depender do keylayout.' }
+    $homeFinding = if ($decodedHome.Count -gt 0) { 'Eventos EV_KEY candidatos a HOME (KEY_HOME/KEY_HOMEPAGE) foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.' } elseif ($getLines.Count -gt 0) { 'Linhas candidatas HOME foram encontradas, mas não foi possível decodificar uma sequência DOWN/UP com segurança.' } elseif ($permissions -match 'bloqueado') { 'Não foi possível ler os eventos brutos: permissão negada. Isso não prova que o controle não enviou HOME.' } else { 'Nenhuma linha HOME foi reconhecida automaticamente. A captura pode não ter exposto o evento ou o código pode depender do keylayout.' }
+    $amazonNote = if ($amazonHits.Count -gt 0) { "Detectadas $($amazonHits.Count) ocorrência(s) de launcher Amazon em logcat/focus-live." } else { 'Nenhuma ocorrência de launcher Amazon detectada em logcat/focus-live.' }
     $report = @(
         'PROJECTIVYBRIDGE LAB — RELATÓRIO DE CAPTURA HOME',
         ('Gerado: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss K')),
@@ -471,27 +495,27 @@ function Build-SessionReport {
         'RESULTADO DA COLETA',
         ('- getevent: ' + $permissions),
         ('- Linhas HOME candidatas em getevent: ' + $getLines.Count),
-        ('- Eventos DOWN/UP/REPEAT decodificados como possível HOME: ' + $decodedHome.Count),
+        ('- Eventos DOWN/UP/REPEAT decodificados (KEY_HOME / KEY_HOMEPAGE): ' + $decodedHome.Count),
         ('- Linhas relevantes em logcat: ' + $logLines.Count),
+        ('- Linhas do ProjectivyBridge em logcat: ' + $bridgeLines.Count),
+        ('- Alinhamento de relógio: ' + $clockOffsetNote),
+        ('- Launcher Amazon (logcat + focus-live): ' + $amazonNote),
         '',
         'INTERPRETAÇÃO INICIAL',
         ('- ' + $homeFinding),
-        '- logcat e dumpsys ajudam a reconstruir mudanças de atividade/janela, mas não garantem registrar cada evento HOME interno.',
-        '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel, quando acessível, pode mostrar um código Linux diferente e depende do mapeamento .kl.',
+        '- logcat, focus-live e dumpsys ajudam a reconstruir mudanças de atividade/janela, mas não garantem registrar cada evento HOME interno.',
+        '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel, quando acessível, pode mostrar KEY_HOME (102) ou KEY_HOMEPAGE (172) conforme o mapeamento .kl.',
         '- Ausência de registro não equivale à ausência do pressionamento. Verifique permissões, dispositivo de entrada e keylayout.',
         '',
         'ARQUIVOS PRINCIPAIS',
         '- getevent-live.txt: sequência bruta do subsistema de entrada, se acessível.',
-        '- home-event-decode.txt: leitura preliminar de EV_KEY candidatos a HOME; confirme o keylayout.',
-        '- logcat-live.txt: registros do sistema durante a sessão.',
-        '- input-dumpsys-pre/post.txt: estado do Input Manager antes/depois.',
-        '- input-devices-pre/post.txt: dispositivos reconhecidos pelo kernel.',
-        '- input-keylayout-hits-pre/post.txt: linhas de mapeamento candidatas.',
-        '- window-dumpsys-pre/post.txt e activity-dumpsys-pre/post.txt: estado de janelas/atividades.',
-        '- memory-*: memória e processos para comparação antes/depois.',
+        '- home-event-decode.txt: leitura preliminar de EV_KEY candidatos a HOME/HOMEPAGE; confirme o keylayout.',
+        '- focus-live.txt: amostragem periódica de mCurrentFocus/mFocusedApp durante a sessão.',
+        '- logcat-live.txt e bridge-events-extract.txt: registros do sistema e do ProjectivyBridge.',
+        '- input-dumpsys-pre/post.txt, input-devices-pre/post.txt, input-keylayout-hits-pre/post.txt.',
+        '- window-dumpsys-pre/post.txt, activity-dumpsys-pre/post.txt e memory-*.',
         '- probe-internal.jsonl / probe-events.csv: telemetria local do APK, se autorizada e disponível.',
-        '- clock-sync.jsonl: alinhamento aproximado do relógio do PC com o uptime do Fire TV.',
-        '- event-markers.jsonl: anotações manuais do que foi visto/pressionado durante a sessão.',
+        '- clock-sync.jsonl e event-markers.jsonl: sincronização e anotações manuais.',
         '',
         'IMPORTANTE',
         'Este relatório é diagnóstico preliminar. Não atribui causalidade nem declara que a Amazon apareceu sem evidência temporal suficiente.'
@@ -500,6 +524,7 @@ function Build-SessionReport {
     [System.IO.File]::WriteAllLines((Join-Path $Directory 'home-events-extract.txt'), [string[]]$getLines, ([System.Text.UTF8Encoding]::new($true)))
     [System.IO.File]::WriteAllLines((Join-Path $Directory 'home-event-decode.txt'), [string[]]$decodedHome.ToArray(), ([System.Text.UTF8Encoding]::new($true)))
     [System.IO.File]::WriteAllLines((Join-Path $Directory 'focus-events-extract.txt'), [string[]]$logLines, ([System.Text.UTF8Encoding]::new($true)))
+    [System.IO.File]::WriteAllLines((Join-Path $Directory 'bridge-events-extract.txt'), [string[]]$bridgeLines, ([System.Text.UTF8Encoding]::new($true)))
 }
 
 function Finish-Capture {
@@ -509,6 +534,7 @@ function Finish-Capture {
     Add-UiLog 'Encerrando os fluxos de captura...'
     Stop-ProcessQuietly $capture.Logcat
     Stop-ProcessQuietly $capture.Getevent
+    Stop-ProcessQuietly $capture.FocusPoll
     Add-UiLog 'Encerrando e sincronizando a sonda interna...'
     Stop-AndPull-Probe -Serial $capture.Serial -Directory $capture.Dir -SessionId $script:ProbeSessionId
     $script:ProbeSessionId = $null
@@ -609,79 +635,128 @@ function Compare-BridgeReferences {
 }
 
 # ---------------- UI ----------------
+function Set-ButtonStyle {
+    param(
+        [System.Windows.Forms.Button]$Button,
+        [System.Drawing.Color]$Back,
+        [System.Drawing.Color]$Hover,
+        [System.Drawing.Color]$Border
+    )
+    $Button.FlatStyle = 'Flat'
+    $Button.BackColor = $Back
+    $Button.ForeColor = [System.Drawing.Color]::FromArgb(241, 245, 249)
+    $Button.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $Button.FlatAppearance.BorderSize = 1
+    $Button.FlatAppearance.BorderColor = $Border
+    $Button.FlatAppearance.MouseOverBackColor = $Hover
+    $Button.FlatAppearance.MouseDownBackColor = $Hover
+}
+
+$bgCanvas = [System.Drawing.Color]::FromArgb(14, 20, 29)
+$bgSurface = [System.Drawing.Color]::FromArgb(22, 32, 46)
+$borderSubtle = [System.Drawing.Color]::FromArgb(38, 53, 73)
+$btnBase = [System.Drawing.Color]::FromArgb(30, 43, 61)
+$btnHover = [System.Drawing.Color]::FromArgb(41, 58, 82)
+$accentBlue = [System.Drawing.Color]::FromArgb(56, 189, 248)
+
 $form = New-Object System.Windows.Forms.Form
 $script:form = $form
-$form.Text = 'ProjectivyBridge Lab  |  Diagnóstico e pesquisa'
+$form.Text = 'ProjectivyBridge Lab'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1080, 760)
-$form.MinimumSize = New-Object System.Drawing.Size(960, 680)
-$form.BackColor = [System.Drawing.Color]::FromArgb(18, 24, 34)
+$form.MinimumSize = New-Object System.Drawing.Size(980, 680)
+$form.BackColor = $bgCanvas
 $form.ForeColor = [System.Drawing.Color]::FromArgb(230, 236, 244)
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$form.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$null = $form.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($form, $true, $null)
 
 $header = New-Object System.Windows.Forms.Panel
-$header.Location = New-Object System.Drawing.Point(0,0); $header.Size = New-Object System.Drawing.Size(1064,112)
-$header.BackColor = [System.Drawing.Color]::FromArgb(25, 35, 49)
+$header.Location = New-Object System.Drawing.Point(0,0); $header.Size = New-Object System.Drawing.Size(1080,82); $header.Anchor = 'Top,Left,Right'
+$header.BackColor = $bgSurface
+$header.Add_Paint({
+    param($s, $e)
+    $pen = New-Object System.Drawing.Pen($borderSubtle, 1)
+    $e.Graphics.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
+    $pen.Dispose()
+})
 $form.Controls.Add($header)
+
 $title = New-Object System.Windows.Forms.Label
-$title.Text = 'PROJECTIVYBRIDGE LAB'; $title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 19, [System.Drawing.FontStyle]::Bold)
-$title.ForeColor = [System.Drawing.Color]::White; $title.Location = New-Object System.Drawing.Point(24,15); $title.Size = New-Object System.Drawing.Size(520,36)
+$title.Text = 'ProjectivyBridge Lab'; $title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 16, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = [System.Drawing.Color]::White; $title.Location = New-Object System.Drawing.Point(24,14); $title.Size = New-Object System.Drawing.Size(420,30)
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = 'Sonda Android + captura externa ADB  •  Linha do tempo  •  Diagnóstico passivo'
-$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(174,190,210); $subtitle.Location = New-Object System.Drawing.Point(27,57); $subtitle.Size = New-Object System.Drawing.Size(700,25)
+$subtitle.Text = 'Diagnóstico passivo Fire TV · ADB + Sonda Android'; $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(148,163,184); $subtitle.Location = New-Object System.Drawing.Point(25,47); $subtitle.Size = New-Object System.Drawing.Size(540,22)
 $version = New-Object System.Windows.Forms.Label
-$version.Text = 'v0.2.7'; $version.ForeColor = [System.Drawing.Color]::FromArgb(105,191,255); $version.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
-$version.Location = New-Object System.Drawing.Point(950,26); $version.Size = New-Object System.Drawing.Size(80,25); $version.TextAlign = 'MiddleRight'
+$version.Text = 'v0.2.7'; $version.ForeColor = $accentBlue; $version.Font = New-Object System.Drawing.Font('Consolas', 10, [System.Drawing.FontStyle]::Bold)
+$version.Location = New-Object System.Drawing.Point(940,26); $version.Size = New-Object System.Drawing.Size(100,24); $version.TextAlign = 'MiddleRight'; $version.Anchor = 'Top,Right'
 $header.Controls.AddRange(@($title,$subtitle,$version))
 
-$lblDevice = New-Object System.Windows.Forms.Label; $lblDevice.Text = 'Fire Stick conectado'; $lblDevice.Location = New-Object System.Drawing.Point(24,130); $lblDevice.Size = New-Object System.Drawing.Size(150,22)
-$script:comboDevices = New-Object System.Windows.Forms.ComboBox; $script:comboDevices.DropDownStyle = 'DropDownList'; $script:comboDevices.Location = New-Object System.Drawing.Point(24,155); $script:comboDevices.Size = New-Object System.Drawing.Size(520,30); $script:comboDevices.Anchor = 'Top,Left,Right'
-$btnRefresh = New-Object System.Windows.Forms.Button; $btnRefresh.Text = 'Atualizar'; $btnRefresh.Location = New-Object System.Drawing.Point(554,153); $btnRefresh.Size = New-Object System.Drawing.Size(92,32)
-$btnConnect = New-Object System.Windows.Forms.Button; $btnConnect.Text = 'Conectar IP'; $btnConnect.Location = New-Object System.Drawing.Point(654,153); $btnConnect.Size = New-Object System.Drawing.Size(108,32)
-$btnLocate = New-Object System.Windows.Forms.Button; $btnLocate.Text = 'Localizar ADB'; $btnLocate.Location = New-Object System.Drawing.Point(770,153); $btnLocate.Size = New-Object System.Drawing.Size(112,32)
-$btnDownload = New-Object System.Windows.Forms.Button; $btnDownload.Text = 'Baixar ADB'; $btnDownload.Location = New-Object System.Drawing.Point(890,153); $btnDownload.Size = New-Object System.Drawing.Size(118,32)
-$form.Controls.AddRange(@($lblDevice,$script:comboDevices,$btnRefresh,$btnConnect,$btnLocate,$btnDownload))
+$lblDevice = New-Object System.Windows.Forms.Label; $lblDevice.Text = 'Dispositivo ADB'; $lblDevice.Location = New-Object System.Drawing.Point(24,100); $lblDevice.Size = New-Object System.Drawing.Size(140,20); $lblDevice.ForeColor = [System.Drawing.Color]::FromArgb(148,163,184)
+$script:lblProbeState = New-Object System.Windows.Forms.Label; $script:lblProbeState.Text = 'Sonda: —'; $script:lblProbeState.Location = New-Object System.Drawing.Point(170,100); $script:lblProbeState.Size = New-Object System.Drawing.Size(340,20); $script:lblProbeState.ForeColor = $accentBlue
+$script:comboDevices = New-Object System.Windows.Forms.ComboBox; $script:comboDevices.DropDownStyle = 'DropDownList'; $script:comboDevices.Location = New-Object System.Drawing.Point(24,124); $script:comboDevices.Size = New-Object System.Drawing.Size(510,30); $script:comboDevices.Anchor = 'Top,Left,Right'; $script:comboDevices.BackColor = $bgSurface; $script:comboDevices.ForeColor = [System.Drawing.Color]::White; $script:comboDevices.FlatStyle = 'Flat'
+$btnRefresh = New-Object System.Windows.Forms.Button; $btnRefresh.Text = 'Atualizar'; $btnRefresh.Location = New-Object System.Drawing.Point(544,122); $btnRefresh.Size = New-Object System.Drawing.Size(92,32); $btnRefresh.Anchor = 'Top,Right'; Set-ButtonStyle $btnRefresh $btnBase $btnHover $borderSubtle
+$btnConnect = New-Object System.Windows.Forms.Button; $btnConnect.Text = 'Conectar IP'; $btnConnect.Location = New-Object System.Drawing.Point(644,122); $btnConnect.Size = New-Object System.Drawing.Size(104,32); $btnConnect.Anchor = 'Top,Right'; Set-ButtonStyle $btnConnect $btnBase $btnHover $borderSubtle
+$btnLocate = New-Object System.Windows.Forms.Button; $btnLocate.Text = 'Localizar ADB'; $btnLocate.Location = New-Object System.Drawing.Point(756,122); $btnLocate.Size = New-Object System.Drawing.Size(112,32); $btnLocate.Anchor = 'Top,Right'; Set-ButtonStyle $btnLocate $btnBase $btnHover $borderSubtle
+$btnDownload = New-Object System.Windows.Forms.Button; $btnDownload.Text = 'Baixar ADB'; $btnDownload.Location = New-Object System.Drawing.Point(876,122); $btnDownload.Size = New-Object System.Drawing.Size(106,32); $btnDownload.Anchor = 'Top,Right'; Set-ButtonStyle $btnDownload $btnBase $btnHover $borderSubtle
+$btnOpenReports = New-Object System.Windows.Forms.Button; $btnOpenReports.Text = 'Relatórios'; $btnOpenReports.Location = New-Object System.Drawing.Point(990,122); $btnOpenReports.Size = New-Object System.Drawing.Size(90,32); $btnOpenReports.Anchor = 'Top,Right'; Set-ButtonStyle $btnOpenReports $btnBase $btnHover $borderSubtle
+$form.Controls.AddRange(@($lblDevice,$script:lblProbeState,$script:comboDevices,$btnRefresh,$btnConnect,$btnLocate,$btnDownload,$btnOpenReports))
 
 $card = New-Object System.Windows.Forms.Panel
-$card.Location = New-Object System.Drawing.Point(24,205); $card.Size = New-Object System.Drawing.Size(1010,185); $card.BackColor = [System.Drawing.Color]::FromArgb(28,38,53); $card.Anchor = 'Top,Left,Right'
+$card.Location = New-Object System.Drawing.Point(24,174); $card.Size = New-Object System.Drawing.Size(1016,158); $card.BackColor = $bgSurface; $card.Anchor = 'Top,Left,Right'
+$card.Add_Paint({
+    param($s, $e)
+    $pen = New-Object System.Drawing.Pen($borderSubtle, 1)
+    $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+    $pen.Dispose()
+})
 $form.Controls.Add($card)
-$cardTitle = New-Object System.Windows.Forms.Label; $cardTitle.Text = 'CAPTURA HOME'; $cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold); $cardTitle.Location = New-Object System.Drawing.Point(18,15); $cardTitle.Size = New-Object System.Drawing.Size(240,27)
-$cardText = New-Object System.Windows.Forms.Label; $cardText.Text = "Inicie a sessão e pressione o HOME físico. O Windows captura getevent + logcat + dumpsys; a sonda APK registra memória e eventos locais autorizados.`r`n`r`nSequência: HOME uma vez  •  duas vezes rapidamente  •  HOME já no Projectivy  •  HOME após abrir outro aplicativo."
-$cardText.Location = New-Object System.Drawing.Point(20,50); $cardText.Size = New-Object System.Drawing.Size(970,60); $cardText.ForeColor = [System.Drawing.Color]::FromArgb(183,198,216)
-$script:lblCaptureTimer = New-Object System.Windows.Forms.Label; $script:lblCaptureTimer.Text = '00:00 / limite 02:00'; $script:lblCaptureTimer.Location = New-Object System.Drawing.Point(20,124); $script:lblCaptureTimer.Size = New-Object System.Drawing.Size(190,24); $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(105,191,255)
-$script:btnStart = New-Object System.Windows.Forms.Button; $script:btnStart.Text = 'Iniciar sessão'; $script:btnStart.Location = New-Object System.Drawing.Point(690,119); $script:btnStart.Size = New-Object System.Drawing.Size(130,40); $script:btnStart.BackColor = [System.Drawing.Color]::FromArgb(31,130,99); $script:btnStart.ForeColor = [System.Drawing.Color]::White; $script:btnStart.FlatStyle = 'Flat'
-$script:btnStop = New-Object System.Windows.Forms.Button; $script:btnStop.Text = 'Finalizar e gerar relatório'; $script:btnStop.Location = New-Object System.Drawing.Point(830,119); $script:btnStop.Size = New-Object System.Drawing.Size(160,40); $script:btnStop.Enabled = $false; $script:btnStop.BackColor = [System.Drawing.Color]::FromArgb(151,69,69); $script:btnStop.ForeColor = [System.Drawing.Color]::White; $script:btnStop.FlatStyle = 'Flat'
+$cardTitle = New-Object System.Windows.Forms.Label; $cardTitle.Text = 'Captura HOME'; $cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold); $cardTitle.Location = New-Object System.Drawing.Point(18,16); $cardTitle.Size = New-Object System.Drawing.Size(220,26)
+$cardText = New-Object System.Windows.Forms.Label; $cardText.Text = "Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.`r`nCaptura passiva: getevent, logcat, focus-live, dumpsys e registros da Sonda."; $cardText.Location = New-Object System.Drawing.Point(18,48); $cardText.Size = New-Object System.Drawing.Size(640,48); $cardText.ForeColor = [System.Drawing.Color]::FromArgb(183,198,216)
+$script:lblCaptureTimer = New-Object System.Windows.Forms.Label; $script:lblCaptureTimer.Text = '00:00 / 02:00'; $script:lblCaptureTimer.Font = New-Object System.Drawing.Font('Consolas', 13, [System.Drawing.FontStyle]::Bold); $script:lblCaptureTimer.Location = New-Object System.Drawing.Point(18,108); $script:lblCaptureTimer.Size = New-Object System.Drawing.Size(180,28); $script:lblCaptureTimer.ForeColor = $accentBlue
+$script:btnStart = New-Object System.Windows.Forms.Button; $script:btnStart.Text = 'Iniciar sessão'; $script:btnStart.Location = New-Object System.Drawing.Point(680,100); $script:btnStart.Size = New-Object System.Drawing.Size(140,38); $script:btnStart.Anchor = 'Top,Right'
+Set-ButtonStyle $script:btnStart ([System.Drawing.Color]::FromArgb(31,130,99)) ([System.Drawing.Color]::FromArgb(38,155,118)) ([System.Drawing.Color]::FromArgb(52,180,138))
+$script:btnStop = New-Object System.Windows.Forms.Button; $script:btnStop.Text = 'Finalizar e gerar relatório'; $script:btnStop.Location = New-Object System.Drawing.Point(828,100); $script:btnStop.Size = New-Object System.Drawing.Size(170,38); $script:btnStop.Enabled = $false; $script:btnStop.Anchor = 'Top,Right'
+Set-ButtonStyle $script:btnStop ([System.Drawing.Color]::FromArgb(158,63,63)) ([System.Drawing.Color]::FromArgb(185,75,75)) ([System.Drawing.Color]::FromArgb(205,92,92))
 $card.Controls.AddRange(@($cardTitle,$cardText,$script:lblCaptureTimer,$script:btnStart,$script:btnStop))
 
-$btnSnapshot = New-Object System.Windows.Forms.Button; $script:btnSnapshot = $btnSnapshot
-$btnSnapshot.Text = 'Snapshot'; $btnSnapshot.Location = New-Object System.Drawing.Point(24,405); $btnSnapshot.Size = New-Object System.Drawing.Size(105,36); $btnSnapshot.BackColor = [System.Drawing.Color]::FromArgb(47,68,92); $btnSnapshot.ForeColor = [System.Drawing.Color]::White; $btnSnapshot.FlatStyle = 'Flat'
-$btnCompare = New-Object System.Windows.Forms.Button; $btnCompare.Text = 'Comparar versões'; $btnCompare.Location = New-Object System.Drawing.Point(137,405); $btnCompare.Size = New-Object System.Drawing.Size(145,36); $btnCompare.BackColor = [System.Drawing.Color]::FromArgb(47,68,92); $btnCompare.ForeColor = [System.Drawing.Color]::White; $btnCompare.FlatStyle = 'Flat'
-$btnInstallProbe = New-Object System.Windows.Forms.Button; $btnInstallProbe.Text = 'Instalar sonda APK'; $btnInstallProbe.Location = New-Object System.Drawing.Point(290,405); $btnInstallProbe.Size = New-Object System.Drawing.Size(145,36); $btnInstallProbe.BackColor = [System.Drawing.Color]::FromArgb(31,105,120); $btnInstallProbe.ForeColor = [System.Drawing.Color]::White; $btnInstallProbe.FlatStyle = 'Flat'
-$btnOpenProbe = New-Object System.Windows.Forms.Button; $btnOpenProbe.Text = 'Abrir sonda'; $btnOpenProbe.Location = New-Object System.Drawing.Point(443,405); $btnOpenProbe.Size = New-Object System.Drawing.Size(110,36); $btnOpenProbe.BackColor = [System.Drawing.Color]::FromArgb(31,105,120); $btnOpenProbe.ForeColor = [System.Drawing.Color]::White; $btnOpenProbe.FlatStyle = 'Flat'
-$btnMark = New-Object System.Windows.Forms.Button; $btnMark.Text = 'Marcar evento'; $btnMark.Location = New-Object System.Drawing.Point(560,405); $btnMark.Size = New-Object System.Drawing.Size(112,36); $btnMark.BackColor = [System.Drawing.Color]::FromArgb(105,83,137); $btnMark.ForeColor = [System.Drawing.Color]::White; $btnMark.FlatStyle = 'Flat'
-$script:lblStatus = New-Object System.Windows.Forms.Label; $script:lblStatus.Text = 'Verificando ADB...'; $script:lblStatus.Location = New-Object System.Drawing.Point(682,411); $script:lblStatus.Size = New-Object System.Drawing.Size(342,25); $script:lblStatus.Anchor = 'Top,Left,Right'; $script:lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(105,191,255)
+$btnSnapshot = New-Object System.Windows.Forms.Button; $btnSnapshot.Text = 'Snapshot'; $btnSnapshot.Location = New-Object System.Drawing.Point(24,348); $btnSnapshot.Size = New-Object System.Drawing.Size(102,34); Set-ButtonStyle $btnSnapshot $btnBase $btnHover $borderSubtle
+$btnCompare = New-Object System.Windows.Forms.Button; $btnCompare.Text = 'Comparar 2.8.2 × 2.9.0'; $btnCompare.Location = New-Object System.Drawing.Point(134,348); $btnCompare.Size = New-Object System.Drawing.Size(166,34); Set-ButtonStyle $btnCompare $btnBase $btnHover $borderSubtle
+$btnInstallProbe = New-Object System.Windows.Forms.Button; $btnInstallProbe.Text = 'Instalar Sonda APK'; $btnInstallProbe.Location = New-Object System.Drawing.Point(308,348); $btnInstallProbe.Size = New-Object System.Drawing.Size(142,34); Set-ButtonStyle $btnInstallProbe ([System.Drawing.Color]::FromArgb(31,105,120)) ([System.Drawing.Color]::FromArgb(40,126,144)) ([System.Drawing.Color]::FromArgb(56,154,174))
+$btnOpenProbe = New-Object System.Windows.Forms.Button; $btnOpenProbe.Text = 'Abrir Sonda'; $btnOpenProbe.Location = New-Object System.Drawing.Point(458,348); $btnOpenProbe.Size = New-Object System.Drawing.Size(106,34); Set-ButtonStyle $btnOpenProbe ([System.Drawing.Color]::FromArgb(31,105,120)) ([System.Drawing.Color]::FromArgb(40,126,144)) ([System.Drawing.Color]::FromArgb(56,154,174))
+$btnMark = New-Object System.Windows.Forms.Button; $btnMark.Text = 'Marcar evento'; $btnMark.Location = New-Object System.Drawing.Point(572,348); $btnMark.Size = New-Object System.Drawing.Size(116,34); Set-ButtonStyle $btnMark ([System.Drawing.Color]::FromArgb(95,74,132)) ([System.Drawing.Color]::FromArgb(115,91,158)) ([System.Drawing.Color]::FromArgb(139,112,186))
+$script:lblStatus = New-Object System.Windows.Forms.Label; $script:lblStatus.Text = 'Verificando ADB...'; $script:lblStatus.Location = New-Object System.Drawing.Point(700,355); $script:lblStatus.Size = New-Object System.Drawing.Size(340,22); $script:lblStatus.Anchor = 'Top,Left,Right'; $script:lblStatus.ForeColor = $accentBlue
 $form.Controls.AddRange(@($btnSnapshot,$btnCompare,$btnInstallProbe,$btnOpenProbe,$btnMark,$script:lblStatus))
 
-$logLabel = New-Object System.Windows.Forms.Label; $logLabel.Text = 'ATIVIDADE DO LABORATÓRIO'; $logLabel.Location = New-Object System.Drawing.Point(24,458); $logLabel.Size = New-Object System.Drawing.Size(350,22); $logLabel.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
-$script:txtLog = New-Object System.Windows.Forms.RichTextBox; $script:txtLog.Location = New-Object System.Drawing.Point(24,485); $script:txtLog.Size = New-Object System.Drawing.Size(1010,200); $script:txtLog.Anchor = 'Top,Bottom,Left,Right'; $script:txtLog.ReadOnly = $true; $script:txtLog.BackColor = [System.Drawing.Color]::FromArgb(11,16,24); $script:txtLog.ForeColor = [System.Drawing.Color]::FromArgb(206,221,238); $script:txtLog.BorderStyle = 'FixedSingle'; $script:txtLog.Font = New-Object System.Drawing.Font('Consolas', 9)
-$footer = New-Object System.Windows.Forms.Label; $footer.Text = 'Modo passivo • Sem root • Sem limpeza de RAM • A sonda é opcional • Relatórios em %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios'; $footer.Location = New-Object System.Drawing.Point(24,695); $footer.Size = New-Object System.Drawing.Size(900,20); $footer.ForeColor = [System.Drawing.Color]::FromArgb(132,149,170); $footer.Anchor = 'Bottom,Left'
-$form.Controls.AddRange(@($logLabel,$script:txtLog,$footer))
+$logLabel = New-Object System.Windows.Forms.Label; $logLabel.Text = 'Atividade do laboratório'; $logLabel.Location = New-Object System.Drawing.Point(24,402); $logLabel.Size = New-Object System.Drawing.Size(260,22); $logLabel.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
+$btnClearLog = New-Object System.Windows.Forms.Button; $btnClearLog.Text = 'Limpar log'; $btnClearLog.Location = New-Object System.Drawing.Point(948,398); $btnClearLog.Size = New-Object System.Drawing.Size(92,26); $btnClearLog.Anchor = 'Top,Right'; Set-ButtonStyle $btnClearLog $btnBase $btnHover $borderSubtle
+$script:txtLog = New-Object System.Windows.Forms.RichTextBox; $script:txtLog.Location = New-Object System.Drawing.Point(24,430); $script:txtLog.Size = New-Object System.Drawing.Size(1016,255); $script:txtLog.Anchor = 'Top,Bottom,Left,Right'; $script:txtLog.ReadOnly = $true; $script:txtLog.BackColor = [System.Drawing.Color]::FromArgb(11,16,24); $script:txtLog.ForeColor = [System.Drawing.Color]::FromArgb(206,221,238); $script:txtLog.BorderStyle = 'FixedSingle'; $script:txtLog.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+$footer = New-Object System.Windows.Forms.Label; $footer.Text = 'Saída: %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios'; $footer.Location = New-Object System.Drawing.Point(24,696); $footer.Size = New-Object System.Drawing.Size(900,20); $footer.ForeColor = [System.Drawing.Color]::FromArgb(132,149,170); $footer.Anchor = 'Bottom,Left'
+$form.Controls.AddRange(@($logLabel,$btnClearLog,$script:txtLog,$footer))
 
 $script:timerCapture = New-Object System.Windows.Forms.Timer
 $script:timerCapture.Interval = 1000
 $script:timerCapture.Add_Tick({
     $script:ElapsedSeconds++
-    $script:lblCaptureTimer.Text = ('{0:mm\:ss} / limite 02:00' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds))
+    $script:lblCaptureTimer.Text = ('{0:mm\:ss} / 02:00' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds))
     if ($script:ElapsedSeconds -ge $script:MaxCaptureSeconds) {
-        Add-UiLog 'Limite de 120 segundos alcançado; encerrando para manter a coleta curta.' 'WARN'
+        Add-UiLog 'Limite de 120 segundos alcançado; encerrando sessão.' 'WARN'
         Finish-Capture
     }
 })
 
-$btnRefresh.Add_Click({ Refresh-AdbDevices })
+$btnRefresh.Add_Click({
+    Refresh-AdbDevices
+    try {
+        $s = Get-SelectedDevice
+        if (Test-ProbeInstalled $s) { $script:lblProbeState.Text = 'Sonda: instalada' }
+        else { $script:lblProbeState.Text = 'Sonda: não instalada' }
+    } catch { $script:lblProbeState.Text = 'Sonda: —' }
+})
 $btnConnect.Add_Click({ Connect-WifiDevice })
 $btnLocate.Add_Click({ Locate-Adb })
 $btnDownload.Add_Click({ Download-Adb })
+$btnOpenReports.Add_Click({ try { Start-Process explorer.exe -ArgumentList ('"' + $script:OutputRoot + '"') } catch { } })
+$btnClearLog.Add_Click({ $script:txtLog.Clear() })
 $script:btnStart.Add_Click({ Start-Capture })
 $script:btnStop.Add_Click({ Finish-Capture })
 $btnSnapshot.Add_Click({ Take-StandaloneSnapshot })
@@ -694,6 +769,11 @@ $form.Add_Shown({
     $script:AdbPath = Find-Adb
     if ($script:AdbPath) { Add-UiLog "ADB encontrado: $script:AdbPath" } else { Add-UiLog 'ADB não localizado. Use Baixar ADB ou Localizar ADB.' 'WARN' }
     Refresh-AdbDevices
+    try {
+        $s = Get-SelectedDevice
+        if (Test-ProbeInstalled $s) { $script:lblProbeState.Text = 'Sonda: instalada' }
+        else { $script:lblProbeState.Text = 'Sonda: não instalada' }
+    } catch { }
 })
 
 [void]$form.ShowDialog()

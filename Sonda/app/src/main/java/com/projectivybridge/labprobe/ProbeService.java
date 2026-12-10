@@ -40,6 +40,8 @@ public class ProbeService extends Service {
     @Override public void onCreate() { super.onCreate(); session = ProbeLog.currentSession(this); createChannel(); }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            queryUsageEvents();
+            sample();
             ProbeLog.write(this, session, "service_stopped", ProbeLog.obj("reason", "requested"));
             handler.removeCallbacks(sampler); stopForeground(true); stopSelf(); return START_NOT_STICKY;
         }
@@ -72,8 +74,23 @@ public class ProbeService extends Service {
             ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo(); am.getMemoryInfo(mi);
             d.put("avail_mem_bytes", mi.availMem); d.put("total_mem_bytes", mi.totalMem); d.put("low_memory", mi.lowMemory); d.put("threshold_bytes", mi.threshold);
             d.put("probe_pid", Process.myPid()); d.put("probe_pss_kb", Debug.getPss());
-            d.put("device_uptime_ms", SystemClock.uptimeMillis()); d.put("api", Build.VERSION.SDK_INT);
+            d.put("device_uptime_ms", SystemClock.uptimeMillis()); d.put("elapsed_realtime_ms", SystemClock.elapsedRealtime());
+            d.put("api", Build.VERSION.SDK_INT);
             d.put("model", Build.MODEL); d.put("manufacturer", Build.MANUFACTURER); d.put("release", Build.VERSION.RELEASE);
+            JSONArray procs = new JSONArray();
+            List<ActivityManager.RunningAppProcessInfo> running = am.getRunningAppProcesses();
+            if (running != null) {
+                for (ActivityManager.RunningAppProcessInfo p : running) {
+                    if (p.processName != null && (p.processName.contains("projectivy") || p.processName.contains("projengmenu") || p.processName.contains("amazon.tv.launcher") || p.processName.contains("firehomestarter"))) {
+                        JSONObject po = new JSONObject();
+                        po.put("process", p.processName);
+                        po.put("importance", p.importance);
+                        po.put("lru", p.lru);
+                        procs.put(po);
+                    }
+                }
+            }
+            if (procs.length() > 0) d.put("watched_processes", procs);
             ProbeLog.write(this, session, "memory_sample", d);
             queryUsageEvents();
         } catch (Exception e) { ProbeLog.write(this, session, "sample_error", ProbeLog.obj("error", e.toString())); }

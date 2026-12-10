@@ -173,6 +173,8 @@ interface RawSessionInputs {
   geteventErr?: string;
   logcat?: string;
   logcatErr?: string;
+  focusLive?: string;
+  keylayoutHits?: string;
   probeJsonl?: string;
   clockSyncJsonl?: string;
   eventMarkersJsonl?: string;
@@ -190,10 +192,61 @@ function csvEscape(val: unknown): string {
   return s;
 }
 
+function parseUptimeSeconds(raw?: string): number | null {
+  if (!raw) return null;
+  const m = /^\s*([0-9]+(?:\.[0-9]+)?)/.exec(raw);
+  if (!m) return null;
+  const val = parseFloat(m[1]);
+  return Number.isNaN(val) ? null : val;
+}
+
+function parseFocusLive(focusText: string): Array<{
+  uptimeSec?: number;
+  displayTime: string;
+  currentFocus?: string;
+  focusedApp?: string;
+  raw: string;
+}> {
+  if (!focusText.trim()) return [];
+  const samples: Array<{
+    uptimeSec?: number;
+    displayTime: string;
+    currentFocus?: string;
+    focusedApp?: string;
+    raw: string;
+  }> = [];
+
+  let currentUptime: number | undefined;
+  for (const line of focusText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const upMatch = /^UPTIME=(.+)$/.exec(trimmed);
+    if (upMatch) {
+      const sec = parseUptimeSeconds(upMatch[1]);
+      if (sec !== null) currentUptime = sec;
+      continue;
+    }
+    if (trimmed.includes('mCurrentFocus') || trimmed.includes('mFocusedApp')) {
+      const isCurrent = trimmed.includes('mCurrentFocus');
+      const pkgMatch = /(mCurrentFocus|mFocusedApp)=([^\n]+)/.exec(trimmed);
+      samples.push({
+        uptimeSec: currentUptime,
+        displayTime: currentUptime !== undefined ? `[${currentUptime.toFixed(3)}s]` : 'focus-live',
+        currentFocus: isCurrent ? (pkgMatch ? pkgMatch[2].trim() : trimmed) : undefined,
+        focusedApp: !isCurrent ? (pkgMatch ? pkgMatch[2].trim() : trimmed) : undefined,
+        raw: trimmed,
+      });
+    }
+  }
+  return samples;
+}
+
 function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
   const getText = input.getevent || '';
   const logText = input.logcat || '';
   const getErr = input.geteventErr || '';
+  const focusText = input.focusLive || '';
+  const keylayoutText = input.keylayoutHits || '';
   const probeText = input.probeJsonl || '';
   const clockText = input.clockSyncJsonl || '';
   const markersText = input.eventMarkersJsonl || '';
@@ -202,12 +255,15 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
   const logRawLines = logText.split(/\r?\n/);
 
   const getLines = getRawLines.filter((line) =>
-    /(?:KEY_HOME|KEYCODE_HOME|EV_KEY.*(?:0066|HOME)|\bHOME\b)/i.test(line)
+    /(?:KEY_HOME|KEY_HOMEPAGE|KEYCODE_HOME|EV_KEY.*(?:0066|00ac|HOME)|\bHOME\b)/i.test(line)
   );
   const logLines = logRawLines.filter((line) =>
     /(?:KEYCODE_HOME|KEY_HOME|ActivityTaskManager|WindowManager|Displayed |START u\d|ResumedActivity|mCurrentFocus|InputDispatcher|PhoneWindowManager)/i.test(
       line
     )
+  );
+  const bridgeLines = logRawLines.filter((line) =>
+    /(?:ProjectivyBridge|RamGuardian|HomeLaunchPolicy|AlarmTuning|AlarmConfig|\bGuard\b)/i.test(line)
   );
 
   const decodedHome: DecodedHomeEvent[] = [];
@@ -216,7 +272,7 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     const m = evRegex.exec(line);
     if (!m) continue;
     const [, ts, code, value] = m;
-    const isHome = /^(?:KEY_HOME|0*66|0x0*66)$/i.test(code);
+    const isHome = /^(?:KEY_HOME|KEY_HOMEPAGE|0*66|0x0*66|0*102|0*ac|0x0*ac|0*172)$/i.test(code);
     if (!isHome) continue;
     let action = `VALOR=${value}`;
     if (/^(?:1|00000001|DOWN)$/i.test(value)) action = 'DOWN';
@@ -236,7 +292,7 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     'Nenhuma linha HOME foi reconhecida automaticamente. A captura pode não ter exposto o evento ou o código pode depender do keylayout.';
   if (decodedHome.length > 0) {
     homeFinding =
-      'Eventos EV_KEY candidatos a HOME foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.';
+      'Eventos EV_KEY candidatos a HOME (KEY_HOME / KEY_HOMEPAGE) foram decodificados. Confira home-event-decode.txt e o keylayout para confirmar o significado.';
   } else if (getLines.length > 0) {
     homeFinding =
       'Linhas candidatas HOME foram encontradas, mas não foi possível decodificar uma sequência DOWN/UP com segurança.';
@@ -254,6 +310,7 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
       probeRows.push({
         wall_time_ms: Number(o.wall_time_ms || 0),
         elapsed_realtime_ms: Number(o.elapsed_realtime_ms || 0),
+        uptime_ms: o.uptime_ms !== undefined ? Number(o.uptime_ms) : undefined,
         source: String(o.source || 'android_probe'),
         type: String(o.type || ''),
         package_name: d.package ? String(d.package) : undefined,
@@ -264,6 +321,9 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
         probe_pss_kb: d.probe_pss_kb !== undefined ? Number(d.probe_pss_kb) : undefined,
         low_memory: d.low_memory !== undefined ? Boolean(d.low_memory) : undefined,
         device_uptime_ms: d.device_uptime_ms !== undefined ? Number(d.device_uptime_ms) : undefined,
+        watched_processes: Array.isArray(d.watched_processes)
+          ? (d.watched_processes as ProbeEventRow['watched_processes'])
+          : undefined,
         rawData: d,
       });
     } catch {
@@ -291,16 +351,97 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     }
   }
 
+  const focusSamples = parseFocusLive(focusText);
+
+  // Compute real host-UTC <-> monotonic-uptime offset & drift
+  const syncOffsets: number[] = [];
+  for (const s of clockSyncs) {
+    const upSec = parseUptimeSeconds(s.device_proc_uptime);
+    if (upSec !== null && s.host_midpoint_utc_ms) {
+      syncOffsets.push(Math.round(s.host_midpoint_utc_ms - upSec * 1000));
+    }
+  }
+  const clockOffsetMs = syncOffsets.length > 0 ? syncOffsets[0] : null;
+  const clockDriftMs =
+    syncOffsets.length >= 2 ? syncOffsets[syncOffsets.length - 1] - syncOffsets[0] : null;
+
+  const uptimeSecToWallMs = (sec: number): number => {
+    if (clockOffsetMs !== null) return Math.round(clockOffsetMs + sec * 1000);
+    return Math.round(sec * 1000);
+  };
+
+  // Detect Amazon launcher appearances across logcat, focus-live, and probe events
+  const amazonOccurrences: string[] = [];
+  for (const l of logRawLines) {
+    if (/com\.amazon\.tv\.launcher|com\.amazon\.firehomestarter/i.test(l)) {
+      amazonOccurrences.push(`[logcat] ${l.trim()}`);
+    }
+  }
+  for (const f of focusSamples) {
+    if (/com\.amazon\.tv\.launcher|com\.amazon\.firehomestarter/i.test(f.raw)) {
+      amazonOccurrences.push(`[focus-live ${f.displayTime}] ${f.raw}`);
+    }
+  }
+  for (const p of probeRows) {
+    if (
+      p.package_name &&
+      /com\.amazon\.tv\.launcher|com\.amazon\.firehomestarter/i.test(p.package_name)
+    ) {
+      amazonOccurrences.push(`[probe ${p.type}] ${p.package_name} (${p.class_name || '-'})`);
+    }
+  }
+
+  // Measure HOME -> Projectivy / Launcher latency from monotonic timestamps
+  const measuredLatenciesMs: Array<{ from: string; to: string; deltaMs: number }> = [];
+  const homePressTimesSec: number[] = [];
+  for (const d of decodedHome) {
+    if (d.action === 'UP' || d.action === 'DOWN') {
+      const t = parseFloat(d.timestamp);
+      if (!Number.isNaN(t) && d.action === 'UP') homePressTimesSec.push(t);
+    }
+  }
+  if (homePressTimesSec.length === 0) {
+    for (const l of logLines) {
+      if (/InputDispatcher.*KEYCODE_HOME|PhoneWindowManager.*KEYCODE_HOME/i.test(l)) {
+        const m = /^\s*([0-9]+\.[0-9]+)\s+/.exec(l);
+        if (m) homePressTimesSec.push(parseFloat(m[1]));
+      }
+    }
+  }
+  const projectivyDisplayedSec: Array<{ sec: number; label: string }> = [];
+  for (const l of logLines) {
+    if (/(?:Displayed|mCurrentFocus|ResumedActivity).*projengmenu/i.test(l)) {
+      const m = /^\s*([0-9]+\.[0-9]+)\s+/.exec(l);
+      if (m) projectivyDisplayedSec.push({ sec: parseFloat(m[1]), label: l.trim().slice(0, 90) });
+    }
+  }
+  for (const pressSec of homePressTimesSec) {
+    const nextMatch = projectivyDisplayedSec.find((p) => p.sec >= pressSec && p.sec - pressSec <= 10);
+    if (nextMatch) {
+      measuredLatenciesMs.push({
+        from: `HOME @ ${pressSec.toFixed(3)}s`,
+        to: `Projectivy @ ${nextMatch.sec.toFixed(3)}s`,
+        deltaMs: Math.round((nextMatch.sec - pressSec) * 1000),
+      });
+    }
+  }
+
+  const keylayoutHints = keylayoutText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
   const memCount = probeRows.filter((r) => r.type === 'memory_sample').length;
   const accCount = probeRows.filter((r) => r.type === 'accessibility_event').length;
   const usageCount = probeRows.filter((r) => r.type === 'usage_event').length;
 
   const probeCsvHeader =
-    'wall_time_ms,elapsed_realtime_ms,source,type,package,class,event_type,avail_mem_bytes,total_mem_bytes,probe_pss_kb,low_memory';
+    'wall_time_ms,elapsed_realtime_ms,uptime_ms,source,type,package,class,event_type,avail_mem_bytes,total_mem_bytes,probe_pss_kb,low_memory';
   const probeCsvLines = probeRows.map((r) =>
     [
       r.wall_time_ms,
       r.elapsed_realtime_ms,
+      r.uptime_ms ?? '',
       csvEscape(r.source),
       csvEscape(r.type),
       csvEscape(r.package_name),
@@ -335,14 +476,25 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     'RESULTADO DA COLETA',
     `- getevent: ${permissionsStatus}`,
     `- Linhas HOME candidatas em getevent: ${getLines.length}`,
-    `- Eventos DOWN/UP/REPEAT decodificados como possível HOME: ${decodedHome.length}`,
+    `- Eventos DOWN/UP/REPEAT decodificados (KEY_HOME / KEY_HOMEPAGE): ${decodedHome.length}`,
     `- Linhas relevantes em logcat: ${logLines.length}`,
+    `- Linhas do ProjectivyBridge em logcat: ${bridgeLines.length}`,
+    `- Amostras de foco ao vivo (focus-live): ${focusSamples.length}`,
     `- Registros válidos da Sonda APK: ${probeRows.length} (memória=${memCount}, acessibilidade=${accCount}, usage=${usageCount})`,
+    `- Alinhamento de relógio: ${
+      clockOffsetMs !== null
+        ? `offset=${clockOffsetMs} ms${clockDriftMs !== null ? `, drift=${clockDriftMs} ms` : ''}`
+        : 'clock-sync ausente'
+    }`,
+    `- Launcher Amazon detectado: ${amazonOccurrences.length > 0 ? `SIM (${amazonOccurrences.length} ocorrência(s))` : 'Não detectado'}`,
+    ...(measuredLatenciesMs.length > 0
+      ? measuredLatenciesMs.map((m) => `- Latência medida (${m.from} -> ${m.to}): ${m.deltaMs} ms`)
+      : []),
     '',
     'INTERPRETAÇÃO INICIAL',
     `- ${homeFinding}`,
-    '- logcat e dumpsys ajudam a reconstruir mudanças de atividade/janela, mas não garantem registrar cada evento HOME interno.',
-    '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel, quando acessível, pode mostrar um código Linux diferente e depende do mapeamento .kl.',
+    '- logcat, focus-live e dumpsys ajudam a reconstruir mudanças de atividade/janela, mas não garantem registrar cada evento HOME interno.',
+    '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel pode usar KEY_HOME (102/0x66) ou KEY_HOMEPAGE (172/0xac) conforme o .kl.',
     '- Ausência de registro não equivale à ausência do pressionamento. Verifique permissões, dispositivo de entrada e keylayout.',
     '',
     'IMPORTANTE',
@@ -353,19 +505,8 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     .map((d) => `${d.timestamp} | ${d.code} | ${d.action} | ${d.raw}`)
     .join('\n');
 
-  // Build unified approximate timeline
+  // Build unified aligned timeline
   const timeline: TimelineItem[] = [];
-  const baseHostMs =
-    clockSyncs[0]?.host_midpoint_utc_ms ||
-    probeRows[0]?.wall_time_ms ||
-    eventMarkers[0]?.host_midpoint_utc_ms ||
-    0;
-
-  let baseUptimeSec = 0;
-  if (clockSyncs[0]?.device_proc_uptime) {
-    const firstNum = parseFloat(clockSyncs[0].device_proc_uptime.split(/\s+/)[0]);
-    if (!Number.isNaN(firstNum)) baseUptimeSec = firstNum;
-  }
 
   clockSyncs.forEach((c, idx) => {
     timeline.push({
@@ -397,11 +538,14 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     if (r.type === 'memory_sample') {
       const availMb = r.avail_mem_bytes ? (r.avail_mem_bytes / (1024 * 1024)).toFixed(1) : '?';
       const totalMb = r.total_mem_bytes ? (r.total_mem_bytes / (1024 * 1024)).toFixed(0) : '?';
-      summary = `Memória disponível: ${availMb} MB / ${totalMb} MB (PSS Sonda: ${r.probe_pss_kb ?? '?'} KB)`;
-      detail = r.low_memory ? 'low_memory=true' : 'low_memory=false';
+      const procSummary = r.watched_processes?.length
+        ? ' | ' + r.watched_processes.map((p) => `${p.process}(imp=${p.importance})`).join(', ')
+        : '';
+      summary = `Memória disponível: ${availMb} MB / ${totalMb} MB (PSS Sonda: ${r.probe_pss_kb ?? '?'} KB)${procSummary}`;
+      detail = `${r.low_memory ? 'low_memory=true' : 'low_memory=false'}${r.uptime_ms !== undefined ? ` | uptime=${r.uptime_ms}ms` : ''}`;
     } else if (r.type === 'usage_event' || r.type === 'accessibility_event') {
       summary = `${r.package_name || '?'} (${r.class_name || '-'})`;
-      detail = `event_type=${r.event_type ?? '-'}`;
+      detail = `event_type=${r.event_type ?? '-'}${r.uptime_ms !== undefined ? ` | uptime=${r.uptime_ms}ms` : ''}`;
     } else {
       detail = JSON.stringify(r.rawData || {});
     }
@@ -418,18 +562,27 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
 
   decodedHome.forEach((d, idx) => {
     const tsNum = parseFloat(d.timestamp);
-    const approxMs =
-      baseHostMs && baseUptimeSec
-        ? Math.round(baseHostMs + (tsNum - baseUptimeSec) * 1000)
-        : Math.round(tsNum * 1000);
     timeline.push({
       id: `get-${idx}`,
-      orderMs: approxMs,
+      orderMs: uptimeSecToWallMs(tsNum),
       displayTime: `[${d.timestamp}s]`,
       source: 'getevent',
       category: `EV_KEY ${d.action}`,
       summary: `${d.code} -> ${d.action}`,
       detail: d.raw,
+    });
+  });
+
+  focusSamples.forEach((f, idx) => {
+    const orderMs = f.uptimeSec !== undefined ? uptimeSecToWallMs(f.uptimeSec) : idx;
+    timeline.push({
+      id: `focus-${idx}`,
+      orderMs,
+      displayTime: f.displayTime,
+      source: 'focus',
+      category: f.currentFocus ? 'mCurrentFocus' : 'mFocusedApp',
+      summary: f.currentFocus || f.focusedApp || f.raw,
+      detail: f.raw,
     });
   });
 
@@ -440,10 +593,7 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     if (monoMatch) {
       const sec = parseFloat(monoMatch[1]);
       displayTime = `[${sec.toFixed(3)}s]`;
-      orderMs =
-        baseHostMs && baseUptimeSec
-          ? Math.round(baseHostMs + (sec - baseUptimeSec) * 1000)
-          : Math.round(sec * 1000);
+      orderMs = uptimeSecToWallMs(sec);
     }
     timeline.push({
       id: `log-${idx}`,
@@ -451,6 +601,26 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
       displayTime,
       source: 'logcat',
       category: 'logcat',
+      summary: line.trim().slice(0, 180),
+      detail: line,
+    });
+  });
+
+  bridgeLines.slice(0, 80).forEach((line, idx) => {
+    const monoMatch = /^\s*([0-9]+\.[0-9]+)\s+/.exec(line);
+    let orderMs = idx;
+    let displayTime = `bridge #${idx + 1}`;
+    if (monoMatch) {
+      const sec = parseFloat(monoMatch[1]);
+      displayTime = `[${sec.toFixed(3)}s]`;
+      orderMs = uptimeSecToWallMs(sec);
+    }
+    timeline.push({
+      id: `bridge-${idx}`,
+      orderMs,
+      displayTime,
+      source: 'bridge',
+      category: 'ProjectivyBridge',
       summary: line.trim().slice(0, 180),
       detail: line,
     });
@@ -466,6 +636,8 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     getLinesCount: getLines.length,
     decodedHomeCount: decodedHome.length,
     logLinesCount: logLines.length,
+    bridgeLinesCount: bridgeLines.length,
+    focusSamplesCount: focusSamples.length,
     probeRowsCount: probeRows.length,
     probeMemoryCount: memCount,
     probeAccessibilityCount: accCount,
@@ -473,9 +645,21 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
     decodedHome,
     getLines,
     logLines,
+    bridgeLines,
+    focusSamples,
     probeRows,
     clockSyncs,
     eventMarkers,
+    diagnostics: {
+      clockOffsetMs,
+      clockDriftMs,
+      homePressCount: homePressTimesSec.length || Math.ceil(decodedHome.length / 2),
+      measuredLatenciesMs,
+      amazonFlashDetected: amazonOccurrences.length > 0,
+      amazonOccurrences,
+      projectivyEventsCount: bridgeLines.length,
+      keylayoutHints,
+    },
     timeline,
     artifacts: {
       relatorioTxt,
@@ -483,6 +667,7 @@ function analyzeSessionInputs(input: RawSessionInputs): SessionAnalysisResult {
       homeEventsExtractTxt: getLines.join('\n'),
       homeEventDecodeTxt,
       focusEventsExtractTxt: logLines.join('\n'),
+      bridgeEventsExtractTxt: bridgeLines.join('\n'),
       probeEventsCsv,
     },
     discoveredFiles: input.discoveredFiles || [],
@@ -507,10 +692,10 @@ function getSampleFixtureInputs(): RawSessionInputs {
       }),
       JSON.stringify({
         marker: 'session_end',
-        host_utc_before_ms: baseWall + 14988,
+        host_utc_before_ms: baseWall + 14992,
         device_proc_uptime: `${(baseUptime + 15).toFixed(2)} 7915.40`,
-        host_utc_after_ms: baseWall + 15012,
-        host_midpoint_utc_ms: baseWall + 15000,
+        host_utc_after_ms: baseWall + 15016,
+        host_midpoint_utc_ms: baseWall + 15004,
       }),
     ].join('\n'),
     eventMarkersJsonl: [
@@ -522,30 +707,42 @@ function getSampleFixtureInputs(): RawSessionInputs {
         host_midpoint_utc_ms: baseWall + 4112,
       }),
       JSON.stringify({
-        label: 'Projectivy exibido em primeiro plano',
-        host_utc_before_ms: baseWall + 4680,
-        device_proc_uptime: `${(baseUptime + 4.68).toFixed(2)} 7899.01`,
-        host_utc_after_ms: baseWall + 4700,
-        host_midpoint_utc_ms: baseWall + 4690,
+        label: 'Piscada rápida da Amazon antes do Projectivy assumir',
+        host_utc_before_ms: baseWall + 4340,
+        device_proc_uptime: `${(baseUptime + 4.34).toFixed(2)} 7898.60`,
+        host_utc_after_ms: baseWall + 4360,
+        host_midpoint_utc_ms: baseWall + 4350,
       }),
     ].join('\n'),
     getevent: [
-      `[    ${(baseUptime + 4.105).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOME             DOWN`,
+      `[    ${(baseUptime + 4.105).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOMEPAGE         DOWN`,
       `[    ${(baseUptime + 4.105).toFixed(6)}] /dev/input/event2: EV_SYN       SYN_REPORT           00000000`,
-      `[    ${(baseUptime + 4.198).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOME             UP`,
+      `[    ${(baseUptime + 4.198).toFixed(6)}] /dev/input/event2: EV_KEY       KEY_HOMEPAGE         UP`,
       `[    ${(baseUptime + 4.198).toFixed(6)}] /dev/input/event2: EV_SYN       SYN_REPORT           00000000`,
     ].join('\n'),
+    focusLive: [
+      `UPTIME=${(baseUptime + 3.8).toFixed(2)} 7897.50`,
+      `mCurrentFocus=Window{19b4a2 u0 com.amazon.firetv.youtube/dev.cobalt.app.MainActivity}`,
+      `UPTIME=${(baseUptime + 4.35).toFixed(2)} 7898.62`,
+      `mCurrentFocus=Window{7e112c u0 com.amazon.tv.launcher/com.amazon.tv.launcher.ui.HomeActivity_v2}`,
+      `UPTIME=${(baseUptime + 4.85).toFixed(2)} 7899.30`,
+      `mCurrentFocus=Window{a8c21d u0 com.spocky.projengmenu/com.spocky.projengmenu.ui.home.MainActivity}`,
+    ].join('\n'),
+    keylayoutHits: '/vendor/usr/keylayout/Vendor_0171_Product_0419.kl:12:key 172   HOME',
     logcat: [
       `    ${(baseUptime + 4.112).toFixed(3)}  1245  1310 I InputDispatcher: Delivering key KEYCODE_HOME action=0`,
       `    ${(baseUptime + 4.205).toFixed(3)}  1245  1310 I PhoneWindowManager: InterceptKeyTq keycode=KEYCODE_HOME down=false`,
-      `    ${(baseUptime + 4.240).toFixed(3)}  1245  1412 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10200000 cmp=com.spocky.projengmenu/.ui.home.MainActivity}`,
-      `    ${(baseUptime + 4.492).toFixed(3)}  1245  1289 I WindowManager: mCurrentFocus=Window{a8c21d u0 com.spocky.projengmenu/com.spocky.projengmenu.ui.home.MainActivity}`,
-      `    ${(baseUptime + 4.530).toFixed(3)}  1245  1298 I ActivityTaskManager: Displayed com.spocky.projengmenu/.ui.home.MainActivity: +288ms`,
+      `    ${(baseUptime + 4.235).toFixed(3)}  1245  1412 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] cmp=com.amazon.tv.launcher/.ui.HomeActivity_v2}`,
+      `    ${(baseUptime + 4.260).toFixed(3)}  3412  3412 I ProjectivyBridge/Guard: Detected Amazon launcher transition; invoking HomeLaunchPolicy`,
+      `    ${(baseUptime + 4.290).toFixed(3)}  1245  1412 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10200000 cmp=com.spocky.projengmenu/.ui.home.MainActivity}`,
+      `    ${(baseUptime + 4.530).toFixed(3)}  1245  1298 I ActivityTaskManager: Displayed com.spocky.projengmenu/.ui.home.MainActivity: +240ms`,
+      `    ${(baseUptime + 4.540).toFixed(3)}  1245  1289 I WindowManager: mCurrentFocus=Window{a8c21d u0 com.spocky.projengmenu/com.spocky.projengmenu.ui.home.MainActivity}`,
     ].join('\n'),
     probeJsonl: [
       JSON.stringify({
         wall_time_ms: baseWall + 500,
         elapsed_realtime_ms: 4121000,
+        uptime_ms: Math.round((baseUptime + 0.5) * 1000),
         session_id: 'EXEMPLO_HOME',
         source: 'android_probe',
         type: 'service_started',
@@ -554,6 +751,7 @@ function getSampleFixtureInputs(): RawSessionInputs {
       JSON.stringify({
         wall_time_ms: baseWall + 2000,
         elapsed_realtime_ms: 4122500,
+        uptime_ms: Math.round((baseUptime + 2.0) * 1000),
         session_id: 'EXEMPLO_HOME',
         source: 'android_probe',
         type: 'memory_sample',
@@ -563,17 +761,22 @@ function getSampleFixtureInputs(): RawSessionInputs {
           low_memory: false,
           probe_pss_kb: 8420,
           device_uptime_ms: Math.round((baseUptime + 2.0) * 1000),
+          watched_processes: [
+            { process: 'com.spocky.projengmenu', importance: 400, lru: 2 },
+            { process: 'com.amazon.tv.launcher', importance: 300, lru: 1 },
+          ],
         },
       }),
       JSON.stringify({
         wall_time_ms: baseWall + 4250,
         elapsed_realtime_ms: 4124750,
+        uptime_ms: Math.round((baseUptime + 4.25) * 1000),
         session_id: 'EXEMPLO_HOME',
         source: 'android_probe',
         type: 'usage_event',
         data: {
-          package: 'com.spocky.projengmenu',
-          class: 'com.spocky.projengmenu.ui.home.MainActivity',
+          package: 'com.amazon.tv.launcher',
+          class: 'com.amazon.tv.launcher.ui.HomeActivity_v2',
           event_type: 1,
           event_time_ms: baseWall + 4250,
         },
@@ -581,6 +784,7 @@ function getSampleFixtureInputs(): RawSessionInputs {
       JSON.stringify({
         wall_time_ms: baseWall + 4540,
         elapsed_realtime_ms: 4125040,
+        uptime_ms: Math.round((baseUptime + 4.54) * 1000),
         session_id: 'EXEMPLO_HOME',
         source: 'android_probe',
         type: 'accessibility_event',
@@ -589,11 +793,13 @@ function getSampleFixtureInputs(): RawSessionInputs {
           class: 'com.spocky.projengmenu.ui.home.MainActivity',
           event_type: 32,
           window_id: 42,
+          system_uptime_ms: Math.round((baseUptime + 4.54) * 1000),
         },
       }),
       JSON.stringify({
         wall_time_ms: baseWall + 6000,
         elapsed_realtime_ms: 4126500,
+        uptime_ms: Math.round((baseUptime + 6.0) * 1000),
         session_id: 'EXEMPLO_HOME',
         source: 'android_probe',
         type: 'memory_sample',
@@ -603,6 +809,10 @@ function getSampleFixtureInputs(): RawSessionInputs {
           low_memory: false,
           probe_pss_kb: 8510,
           device_uptime_ms: Math.round((baseUptime + 6.0) * 1000),
+          watched_processes: [
+            { process: 'com.spocky.projengmenu', importance: 100, lru: 0 },
+            { process: 'com.amazon.tv.launcher', importance: 300, lru: 1 },
+          ],
         },
       }),
     ].join('\n'),
@@ -611,6 +821,8 @@ function getSampleFixtureInputs(): RawSessionInputs {
       'clock-sync.jsonl',
       'event-markers.jsonl',
       'getevent-live.txt',
+      'focus-live.txt',
+      'input-keylayout-hits-pre.txt',
       'logcat-live.txt',
       'probe-internal.jsonl',
     ],
@@ -746,6 +958,9 @@ async function startServer() {
               'getevent-stderr.txt',
               'logcat-live.txt',
               'logcat-stderr.txt',
+              'focus-live.txt',
+              'input-keylayout-hits-pre.txt',
+              'input-keylayout-hits-now.txt',
               'probe-internal.jsonl',
               'clock-sync.jsonl',
               'event-markers.jsonl',
@@ -761,6 +976,8 @@ async function startServer() {
           geteventErr: byName.get('getevent-stderr.txt'),
           logcat: byName.get('logcat-live.txt'),
           logcatErr: byName.get('logcat-stderr.txt'),
+          focusLive: byName.get('focus-live.txt'),
+          keylayoutHits: byName.get('input-keylayout-hits-pre.txt') || byName.get('input-keylayout-hits-now.txt'),
           probeJsonl: byName.get('probe-internal.jsonl'),
           clockSyncJsonl: byName.get('clock-sync.jsonl'),
           eventMarkersJsonl: byName.get('event-markers.jsonl'),
@@ -777,6 +994,8 @@ async function startServer() {
         geteventErr: body.geteventErr,
         logcat: body.logcat,
         logcatErr: body.logcatErr,
+        focusLive: body.focusLive,
+        keylayoutHits: body.keylayoutHits,
         probeJsonl: body.probeJsonl,
         clockSyncJsonl: body.clockSyncJsonl,
         eventMarkersJsonl: body.eventMarkersJsonl,

@@ -23,6 +23,7 @@ final class ProbeLog {
             JSONObject row = new JSONObject();
             row.put("wall_time_ms", System.currentTimeMillis());
             row.put("elapsed_realtime_ms", SystemClock.elapsedRealtime());
+            row.put("uptime_ms", SystemClock.uptimeMillis());
             row.put("session_id", session == null ? "standalone" : session);
             row.put("source", "android_probe");
             row.put("type", type);

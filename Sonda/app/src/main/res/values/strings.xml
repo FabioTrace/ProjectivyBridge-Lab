@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Bridge Lab Probe</string>
-    <string name="accessibility_desc">Registra mudanças de janela e atividade para diagnóstico local. Não captura conteúdo digitado.</string>
+    <string name="accessibility_desc">Registra mudanças de janela para diagnóstico passivo. Não lê texto digitado.</string>
 </resources>
