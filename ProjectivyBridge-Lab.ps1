@@ -1,4 +1,4 @@
-# ProjectivyBridge Lab 0.2.8
+﻿# ProjectivyBridge Lab 1.0 RC
 # Windows PowerShell 5.1+ | Read-only ADB diagnostics. No root, no settings changes.
 [CmdletBinding()]
 param()
@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 # O PS2EXE fornece $ScriptRoot; na execução normal, usamos $PSScriptRoot.
 $script:AppRoot = $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($script:AppRoot)) { $script:AppRoot = $ScriptRoot }
+if ([string]::IsNullOrWhiteSpace($script:AppRoot)) { $script:AppRoot = [AppDomain]::CurrentDomain.BaseDirectory }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -39,6 +40,7 @@ function Read-TextShared {
     }
 }
 
+$script:Busy = $false
 $script:AdbPath = $null
 $script:SelectedSerial = $null
 $script:Capture = $null
@@ -319,13 +321,13 @@ function Download-Adb {
 function Save-DeviceSnapshot {
     param([string]$Serial, [string]$Directory, [string]$Suffix)
     $commands = @(
-        @{ Name = 'device-properties'; Args = @('shell','sh','-c','for p in ro.product.model ro.product.brand ro.build.version.release ro.build.version.sdk ro.build.display.id ro.build.version.incremental ro.build.fingerprint; do echo "$p=$(getprop $p)"; done') },
+        @{ Name = 'device-properties'; Args = @('shell','for p in ro.product.model ro.product.brand ro.build.version.release ro.build.version.sdk ro.build.display.id ro.build.version.incremental ro.build.fingerprint; do echo "$p=$(getprop $p)"; done') },
         @{ Name = 'input-dumpsys'; Args = @('shell','dumpsys','input') },
         @{ Name = 'input-devices'; Args = @('shell','cat','/proc/bus/input/devices') },
-        @{ Name = 'input-permissions'; Args = @('shell','sh','-c','ls -ld /dev/input 2>&1; ls -l /dev/input 2>&1') },
+        @{ Name = 'input-permissions'; Args = @('shell','ls -ld /dev/input 2>&1; ls -l /dev/input 2>&1') },
         @{ Name = 'shell-identity'; Args = @('shell','id') },
         @{ Name = 'input-getevent-capabilities'; Args = @('shell','getevent','-lp') },
-        @{ Name = 'input-keylayout-hits'; Args = @('shell','sh','-c','grep -R -n -E "key 102|key 172" /system/usr/keylayout /vendor/usr/keylayout 2>/dev/null') },
+        @{ Name = 'input-keylayout-hits'; Args = @('shell','grep -R -n -E "key 102|key 172" /system/usr/keylayout /vendor/usr/keylayout 2>/dev/null') },
         @{ Name = 'home-resolver'; Args = @('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.HOME') },
         @{ Name = 'window-dumpsys'; Args = @('shell','dumpsys','window','windows') },
         @{ Name = 'window-policy'; Args = @('shell','dumpsys','window','policy') },
@@ -465,49 +467,185 @@ function Stop-AndPull-Probe {
     } catch { Add-UiLog ('Falha ao sincronizar registros da sonda: ' + $_.Exception.Message) 'WARN' }
 }
 
-function Start-Capture {
+function Start-LabStream {
+    param($Session,[string]$Name,[string]$Command)
+    if ($Session.Serial -notmatch '^[a-zA-Z0-9_.:%\[\]-]+$') { throw 'Identificador ADB inválido.' }
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo.FileName = $script:AdbPath
+    $p.StartInfo.Arguments = "-s $($Session.Serial) $Command"
+    $p.StartInfo.UseShellExecute = $false
+    $p.StartInfo.CreateNoWindow = $true
+    $p.StartInfo.RedirectStandardOutput = $true
+    $p.StartInfo.RedirectStandardError = $true
+    $dest = [IO.File]::Create((Join-Path $Session.Dir "$Name-live.txt"))
+    $item = [pscustomobject]@{Name=$Name;Process=$p;File=$dest;Copy=$null;Errors=$null}
+    $Session.Streams.Add($item)
+    [void]$p.Start()
+    $item.Errors = $p.StandardError.ReadToEndAsync()
+    $item.Copy = $p.StandardOutput.BaseStream.CopyToAsync($dest)
+}
+
+function Stop-LabStreams {
+    param($Session)
+    foreach ($item in $Session.Streams) {
+        try {
+            $p = $item.Process
+            if ($p.HasExited) { $Session.Issues.Add("Fluxo $($item.Name) interrompido antes do fim.") }
+            else { $p.Kill() }
+            if (-not $p.WaitForExit(3000) -or -not $item.Copy.Wait(3000) -or -not $item.Errors.Wait(3000)) { throw 'Tempo excedido.' }
+            $err = $item.Errors.Result
+            [IO.File]::WriteAllText((Join-Path $Session.Dir ($item.Name+'-stderr.txt')),$err)
+            if ($err.Trim()) { $Session.Issues.Add("Consulte $($item.Name)-stderr.txt.") }
+        } catch { $Session.Issues.Add("Fluxo $($item.Name) incompleto.") }
+        finally { $item.File.Dispose(); $item.Process.Dispose() }
+    }
+    $Session.Streams.Clear()
+}
+
+function Save-LabState {
+    param($Session,$Suffix)
+    if ($Session.Mode -eq 'Leve') { return }
+    $commands = [ordered]@{'cpu'='cpuinfo';'memory-dumpsys'='meminfo'}
+    if ($Session.Mode -eq 'Profundo') {
+        $commands.Remove('memory-dumpsys')
+        $commands['jobs']='jobscheduler'
+        $commands['services']='activity services'
+    }
+    foreach ($entry in $commands.GetEnumerator()) {
+        try {
+            $res = Save-AdbCommand -Serial $Session.Serial -Arguments @('shell','dumpsys',$entry.Value) -Path (Join-Path $Session.Dir ($entry.Key+'-'+$Suffix+'.txt')) -TimeoutSeconds 25
+            if ($res.ExitCode -ne 0 -or $res.Text -match 'Permission Denial|Permission denied') { throw 'Acesso indisponível' }
+        } catch { $Session.Issues.Add("Falha em $($entry.Key) ($Suffix).") }
+    }
+    if ($Session.Mode -eq 'Profundo') { Save-DeviceSnapshot -Serial $Session.Serial -Directory $Session.Dir -Suffix $Suffix }
+}
+
+function Start-LabMonitoring {
+    param($Session)
+    $log = 'logcat -v monotonic -b main -b system -b crash -b events -T 1'
+    if ($Session.Mode -ne 'Profundo') {
+        $log += ' ActivityManager:I ActivityTaskManager:I WindowManager:I AndroidRuntime:E FireHomeBridge:V ProjectivyBridge:V RamGuardian:V am_anr:I am_crash:I am_proc_start:I am_proc_died:I lowmemorykiller:I *:S'
+    }
+    Start-LabStream $Session logcat $log
+    if ($Session.Mode -ne 'Diagnóstico') { Start-LabStream $Session getevent 'shell getevent -lt' }
+    $probe = 'echo @sample; cat /proc/uptime; grep -E ''^(MemTotal|MemAvailable|SwapFree):'' /proc/meminfo; head -n 1 /proc/stat'
+    $interval = 15
+    if ($Session.Mode -ne 'Leve') {
+        $probe += '; ps -A -o PID,RSS,NAME 2>/dev/null || ps -A'
+        $interval = 10
+    }
+    if ($Session.Mode -eq 'Profundo') {
+        $interval = 5
+        Start-LabStream $Session focus 'shell "for i in $(seq 1 620); do cat /proc/uptime; dumpsys window windows | grep -E ''mCurrentFocus|mFocusedApp''; sleep 2; done"'
+    }
+    # Limit remote lifetime even if the host disappears. No sh -c double parsing.
+    $loop = 'shell "i=0; while [ $i -lt '+([int](1200/$interval)+3)+' ]; do '+$probe+'; i=$((i+1)); sleep '+$interval+'; done"'
+    Start-LabStream $Session series $loop
+}
+
+function Write-LabDashboard {
+    param($Session)
+    $data = [ordered]@{schema=1; mode=$Session.Mode; scenario=$Session.Scenario; stamp=$Session.Started.ToString('s'); device=$Session.Device}
+    $map = @{series='series-live.txt';pre='memory-dumpsys-pre.txt';post='memory-dumpsys-post.txt';cpu='cpu-post.txt';markers='event-markers.jsonl'}
+    foreach ($entry in $map.GetEnumerator()) { $data[$entry.Key] = Read-TextShared (Join-Path $Session.Dir $entry.Value) }
+    $path = Join-Path $Session.Dir 'logcat-live.txt'
+    $lines = New-Object Text.StringBuilder
+    if (Test-Path -LiteralPath $path) {
+        foreach ($line in [IO.File]::ReadLines($path)) {
+            if ($line -match 'START u\d+ |Displayed |ANR in |FATAL EXCEPTION|am_(anr|crash|proc_died|proc_start):|lowmemorykiller|ramGuardian: trim=|homewatch: HOME antecipado validado') {
+                if ($lines.Length -gt 4000000) { $Session.Issues.Add('Eventos limitados no painel. Consulte o log bruto.'); break }
+                [void]$lines.AppendLine($line)
+            }
+        }
+    }
+    $data.log = $lines.ToString()
+    $data.issues = $Session.Issues -join ' '
+    $template = '__LAB_TEMPLATE__'
+    if ($template.StartsWith('__LAB_')) { $template = [IO.File]::ReadAllText((Join-Path $script:AppRoot 'Painel.html')) }
+    else { $template = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($template)) }
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Depth 4 -Compress)))
+    [IO.File]::WriteAllText((Join-Path $Session.Dir 'PAINEL.html'),$template.Replace('__SESSION__',$payload))
+}
+
+function Save-LabScreen {
+    if ($script:Busy) { return }
+    $p = New-Object System.Diagnostics.Process
     try {
-        if ($script:Capture) { throw 'Já existe uma sessão de captura em andamento.' }
+        $serial = Get-SelectedDevice
+        if ($serial -notmatch '^[a-zA-Z0-9_.:%\[\]-]+$') { throw 'Dispositivo inválido' }
+        $p.StartInfo.FileName = $script:AdbPath
+        $p.StartInfo.Arguments = "-s $serial exec-out screencap -p"
+        $p.StartInfo.UseShellExecute = $false
+        $p.StartInfo.CreateNoWindow = $true
+        $p.StartInfo.RedirectStandardOutput = $true
+        $p.StartInfo.RedirectStandardError = $true
+        [void]$p.Start()
+        $mem = New-Object IO.MemoryStream
+        $err = $p.StandardError.ReadToEndAsync()
+        $task = $p.StandardOutput.BaseStream.CopyToAsync($mem)
+        if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'Tempo de captura excedido' }
+        if (-not $task.Wait(2000) -or $p.ExitCode -or $mem.Length -lt 32 -or [BitConverter]::ToString($mem.ToArray(),0,8) -ne '89-50-4E-47-0D-0A-1A-0A') { throw 'PNG indisponível' }
+        $path = Join-Path $script:OutputRoot ('Tela_'+(Get-Date -Format 'yyyyMMdd_HHmmss_fff')+'.png')
+        [IO.File]::WriteAllBytes($path,$mem.ToArray())
+        Add-UiLog "Tela salva fora do ZIP em $path" 'SUCCESS'
+    } catch { Add-UiLog $_.Exception.Message 'WARN' }
+    finally { $p.Dispose(); if ($mem) { $mem.Dispose() } }
+}
+
+function Set-LabLock {
+    param([bool]$Locked)
+    foreach ($control in @($btnSnapshot,$btnConnect,$btnRefresh,$btnLocate,$btnDownload,$btnInstallProbe,$btnOpenProbe,$btnCompare,$script:comboDevices,$script:comboScenario,$script:comboDuration,$script:btnStart)) {
+        $control.Enabled = -not $Locked
+    }
+    $btnMark.Enabled = $Locked
+    $script:btnStop.Enabled = $Locked
+}
+
+function Start-Capture {
+    if ($script:Busy -or $script:Capture) { return }
+    $script:Busy = $true
+    Set-LabLock $true
+    $script:btnStop.Enabled = $false
+    $btnMark.Enabled = $false
+    try {
+        $mode = switch ($script:comboScenario.SelectedIndex) { 6 {'Diagnóstico'} 7 {'Diagnóstico'} 8 {'Diagnóstico'} 9 {'Profundo'} 10 {'Profundo'} default {'Leve'} }
         $serial = Get-SelectedDevice
         $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-        $dir = Join-Path $script:OutputRoot ("HOME_" + $stamp)
+        $dir = Join-Path $script:OutputRoot ("LAB_" + $stamp + "_" + (Get-Date -Format fff))
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        $scenarioText = if ($script:comboScenario -and $script:comboScenario.SelectedItem) { [string]$script:comboScenario.SelectedItem } else { 'Livre (sem cenário fixo)' }
+        $scenarioText = if ($script:comboScenario -and $script:comboScenario.SelectedItem) { [string]$script:comboScenario.SelectedItem } else { 'Leve · HOME livre' }
         $script:Capture = [pscustomobject]@{
-            Serial = $serial; Dir = $dir; Started = Get-Date; Scenario = $scenarioText; Logcat = $null; Getevent = $null; FocusPoll = $null
-            LogcatErr = (Join-Path $dir 'logcat-stderr.txt'); GeteventErr = (Join-Path $dir 'getevent-stderr.txt'); FocusErr = (Join-Path $dir 'focus-stderr.txt')
+            Serial = $serial; Dir = $dir; Started = Get-Date; Scenario = $scenarioText; Mode=$mode; Device='Modelo indisponível'
+            Streams=(New-Object 'System.Collections.Generic.List[object]')
+            Issues=(New-Object 'System.Collections.Generic.List[string]')
+            Clock=[Diagnostics.Stopwatch]::new()
         }
-        $connectionType = if ($serial -match ':\d+$') { 'ADB pela rede' } else { 'ADB USB/serial' }
+        $model = Invoke-AdbText -Serial $serial -Arguments @('shell','getprop','ro.product.model') -TimeoutSeconds 8
+        if ($model.ExitCode -ne 0) { throw 'Dispositivo indisponível.' }
+        $script:Capture.Device=$model.Text.Trim()
+                $connectionType = if ($serial -match ':\d+$') { 'ADB pela rede' } else { 'ADB USB/serial' }
         $meta = @(
-            'ProjectivyBridge Lab 0.2.8 HIBRIDO',
+            'Fire Home Lab 1.0 RC',
             ('Início: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff K')),
             ('Cenário: ' + $scenarioText),
             ('Dispositivo: dispositivo ADB selecionado #' + (($script:comboDevices.SelectedIndex + 1).ToString())),
             ('Conexão: ' + $connectionType),
-            'Modo: coleta passiva; nenhum comando HOME sintético será enviado.',
+            ('Perfil: ' + $mode),
             'Observação: o identificador ADB/IP foi omitido deste relatório.'
         ) -join [Environment]::NewLine
         [System.IO.File]::WriteAllText((Join-Path $dir 'session-info.txt'), $meta)
         Add-UiLog "Coletando estado inicial do Fire Stick ($scenarioText)..."
         Write-TimeSync -Serial $serial -Directory $dir -Label 'session_start'
-        Save-DeviceSnapshot -Serial $serial -Directory $dir -Suffix 'pre'
-        Start-ProbeCapture -Serial $serial -SessionId $stamp
-        $logPath = Join-Path $dir 'logcat-live.txt'
-        $getPath = Join-Path $dir 'getevent-live.txt'
-        $focusPath = Join-Path $dir 'focus-live.txt'
-        $logArgs = @('-s', $serial, 'logcat', '-v', 'monotonic', '-b', 'all', '-T', '1')
-        $getArgs = @('-s', $serial, 'shell', 'getevent', '-lt')
-        $focusCmd = 'while true; do echo "UPTIME=$(cat /proc/uptime)"; dumpsys window windows | grep -E "mCurrentFocus|mFocusedApp"; sleep 0.5; done'
-        $focusArgs = @('-s', $serial, 'shell', 'sh', '-c', ('"' + $focusCmd.Replace('"', '\"') + '"'))
-        $script:Capture.Logcat = Start-Process -FilePath $script:AdbPath -ArgumentList ($logArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $script:Capture.LogcatErr
-        $script:Capture.Getevent = Start-Process -FilePath $script:AdbPath -ArgumentList ($getArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $getPath -RedirectStandardError $script:Capture.GeteventErr
-        $script:Capture.FocusPoll = Start-Process -FilePath $script:AdbPath -ArgumentList ($focusArgs -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput $focusPath -RedirectStandardError $script:Capture.FocusErr
+        Save-LabState $script:Capture 'pre'
+        if ($script:comboScenario.SelectedIndex -eq 10) { Start-ProbeCapture -Serial $serial -SessionId $stamp }
+        Start-LabMonitoring $script:Capture
+        $script:Capture.Clock.Start()
         $script:ElapsedSeconds = 0
         $script:MaxCaptureSeconds = switch ($script:comboDuration.SelectedIndex) {
             1 { 120 }
             2 { 300 }
             3 { 600 }
-            default { 0 }
+            default { 1200 }
         }
         $limitText = if ($script:MaxCaptureSeconds -gt 0) { (' / {0:mm\:ss}' -f [TimeSpan]::FromSeconds($script:MaxCaptureSeconds)) } else { ' (manual)' }
         if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = ('00:00' + $limitText); $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36) }
@@ -516,18 +654,16 @@ function Start-Capture {
         $script:timerCapture.Start()
         $script:btnStart.Enabled = $false
         $script:btnStop.Enabled = $true
-        $script:btnSnapshot.Enabled = $false
+        $btnMark.Enabled = $true
         if ($script:comboScenario) { $script:comboScenario.Enabled = $false }
         if ($script:comboDuration) { $script:comboDuration.Enabled = $false }
-        Set-Status 'CAPTURANDO — pressione HOME no controle remoto.' 'DarkOrange'
+        Set-Status ('Gravando • '+$mode) 'DarkOrange'
         Add-UiLog 'Captura iniciada. Execute o teste físico e clique em Finalizar ao concluir.'
     } catch {
         $failure = $_.Exception.Message
         if ($script:Capture) {
             $failedCapture = $script:Capture
-            Stop-ProcessQuietly $failedCapture.Logcat
-            Stop-ProcessQuietly $failedCapture.Getevent
-            Stop-ProcessQuietly $failedCapture.FocusPoll
+            Stop-LabStreams $failedCapture
             if ($script:ProbeSessionId) {
                 Stop-AndPull-Probe -Serial $failedCapture.Serial -Directory $failedCapture.Dir -SessionId $script:ProbeSessionId
                 $script:ProbeSessionId = $null
@@ -536,19 +672,10 @@ function Start-Capture {
         }
         if ($script:btnStart) { $script:btnStart.Enabled = $true }
         if ($script:btnStop) { $script:btnStop.Enabled = $false }
-        if ($script:btnSnapshot) { $script:btnSnapshot.Enabled = $true }
+        Set-LabLock $false
         Add-UiLog $failure 'ERROR'
         Set-Status 'Não foi possível iniciar a captura.' 'Firebrick'
-    }
-}
-
-function Stop-ProcessQuietly {
-    param($Process)
-    if ($Process) {
-        try {
-            if (-not $Process.HasExited) { $Process.Kill(); [void]$Process.WaitForExit(3000) }
-        } catch { }
-    }
+    } finally { $script:Busy = $false }
 }
 
 function Build-SessionReport {
@@ -565,7 +692,7 @@ function Build-SessionReport {
 
     $getLines = @($getText -split "`r?`n" | Where-Object { $_ -match '(?i)KEY_HOME|KEY_HOMEPAGE|KEYCODE_HOME|EV_KEY.*(0066|00ac|HOME)|\bHOME\b' })
     $logLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)KEYCODE_HOME|KEY_HOME|ActivityTaskManager|WindowManager|Displayed |START u\d|ResumedActivity|mCurrentFocus|InputDispatcher|PhoneWindowManager' })
-    $bridgeLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)ProjectivyBridge|RamGuardian|HomeLaunchPolicy|AlarmTuning|AlarmConfig|\bGuard\b' })
+    $bridgeLines = @($logText -split "`r?`n" | Where-Object { $_ -match '(?i)FireHomeBridge|com\.firehome\.manager|ProjectivyBridge|RamGuardian|HomeLaunchPolicy|AlarmTuning|AlarmConfig|\bGuard\b' })
     $amazonHits = @((($logText + "`n" + $focusText) -split "`r?`n") | Where-Object { $_ -match '(?i)com\.amazon\.tv\.launcher|com\.amazon\.firehomestarter' })
     $decodedHome = New-Object System.Collections.Generic.List[string]
     foreach ($line in ($getText -split "`r?`n")) {
@@ -591,7 +718,7 @@ function Build-SessionReport {
     $amazonNote = if ($amazonHits.Count -gt 0) { "Detectadas $($amazonHits.Count) ocorrência(s) de launcher Amazon em logcat/focus-live." } else { 'Nenhuma ocorrência de launcher Amazon detectada em logcat/focus-live.' }
     $scenarioLine = if ($script:Capture -and $script:Capture.Scenario) { $script:Capture.Scenario } else { 'Não especificado' }
     $report = @(
-        'PROJECTIVYBRIDGE LAB — RELATÓRIO DE CAPTURA HOME',
+        'FIRE HOME LAB • Consulte PAINEL.html para RAM, CPU e comparação',
         ('Gerado: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss K')),
         ('Cenário: ' + $scenarioLine),
         '',
@@ -610,7 +737,8 @@ function Build-SessionReport {
         '- KEYCODE_HOME (Android) é tratado pelo framework e não é entregue normalmente aos aplicativos. O evento bruto do kernel, quando acessível, pode mostrar KEY_HOME (102) ou KEY_HOMEPAGE (172) conforme o mapeamento .kl.',
         '- Ausência de registro não equivale à ausência do pressionamento. Verifique permissões, dispositivo de entrada e keylayout.',
         '',
-        'ARQUIVOS PRINCIPAIS',
+        'ARQUIVOS DISPONÍVEIS CONFORME O PERFIL',
+        '- series-live.txt: memória, contadores de CPU e processos conforme o perfil.',
         '- getevent-live.txt: sequência bruta do subsistema de entrada, se acessível.',
         '- home-event-decode.txt: leitura preliminar de EV_KEY candidatos a HOME/HOMEPAGE; confirme o keylayout.',
         '- focus-live.txt: amostragem periódica de mCurrentFocus/mFocusedApp durante a sessão.',
@@ -631,23 +759,27 @@ function Build-SessionReport {
 }
 
 function Finish-Capture {
-    if (-not $script:Capture) { return }
+    if ($script:Busy -or -not $script:Capture) { return }
+    $script:Busy = $true
+    $script:btnStop.Enabled = $false
+    $btnMark.Enabled = $false
     $script:timerCapture.Stop()
     $capture = $script:Capture
     try {
         Add-UiLog 'Encerrando os fluxos de captura...'
-        Stop-ProcessQuietly $capture.Logcat
-        Stop-ProcessQuietly $capture.Getevent
-        Stop-ProcessQuietly $capture.FocusPoll
-        Start-Sleep -Milliseconds 350
-        Add-UiLog 'Encerrando e sincronizando a sonda interna...'
+        Stop-LabStreams $capture
+        Save-LabState $capture 'post'
         Stop-AndPull-Probe -Serial $capture.Serial -Directory $capture.Dir -SessionId $script:ProbeSessionId
         $script:ProbeSessionId = $null
         Add-UiLog 'Coletando estado final do Fire Stick...'
-        Save-DeviceSnapshot -Serial $capture.Serial -Directory $capture.Dir -Suffix 'post'
+        Write-LabDashboard $capture
+        foreach ($issue in $capture.Issues) { Add-UiLog $issue 'WARN' }
         Write-TimeSync -Serial $capture.Serial -Directory $capture.Dir -Label 'session_end'
-        Build-ProbeSummary -Directory $capture.Dir
-        Build-SessionReport -Directory $capture.Dir
+        try {
+            Build-ProbeSummary -Directory $capture.Dir
+            if ((Get-Item (Join-Path $capture.Dir 'logcat-live.txt')).Length -lt 12MB) { Build-SessionReport -Directory $capture.Dir }
+            else { Add-UiLog 'Log extenso. Use PAINEL.html e arquivos brutos.' 'WARN' }
+        } catch { Add-UiLog ('Resumo auxiliar indisponível: '+$_.Exception.Message) 'WARN' }
         $zipPath = $capture.Dir + '.zip'
         try {
             if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
@@ -655,6 +787,7 @@ function Finish-Capture {
             Add-UiLog "Relatório concluído: $zipPath" 'SUCCESS'
         } catch { Add-UiLog "Relatório salvo em pasta, mas não foi possível compactar: $($_.Exception.Message)" 'WARN' }
         Set-Status 'Captura finalizada. Relatório disponível em Relatorios.' 'SeaGreen'
+        if ($script:LabTest) { return }
         try { Start-Process explorer.exe -ArgumentList ('"' + $capture.Dir + '"') } catch { }
     } catch {
         Add-UiLog ('Falha ao finalizar captura: ' + $_.Exception.Message) 'ERROR'
@@ -662,12 +795,13 @@ function Finish-Capture {
     } finally {
         $script:Capture = $null
         $script:ElapsedSeconds = 0
-        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = '00:00 (manual)'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248) }
+        if ($script:lblCaptureTimer) { $script:lblCaptureTimer.Text = 'Pronto'; $script:lblCaptureTimer.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248) }
         if ($script:captureProgress) { $script:captureProgress.Invalidate() }
         if ($script:card) { $script:card.Invalidate() }
         $script:btnStart.Enabled = $true
         $script:btnStop.Enabled = $false
-        $script:btnSnapshot.Enabled = $true
+        Set-LabLock $false
+        $script:Busy = $false
         if ($script:comboScenario) { $script:comboScenario.Enabled = $true }
         if ($script:comboDuration) { $script:comboDuration.Enabled = $true }
     }
@@ -926,7 +1060,7 @@ $subtitle.Location = New-Object System.Drawing.Point(75, 44)
 $subtitle.Size = New-Object System.Drawing.Size(520, 20)
 
 $version = New-Object System.Windows.Forms.Label
-$version.Text = 'v0.2.8'
+$version.Text = 'v1.0 RC'
 $version.ForeColor = $accentBlue
 $version.Font = New-Object System.Drawing.Font('Consolas', 10.5, [System.Drawing.FontStyle]::Bold)
 $version.Dock = 'Right'
@@ -966,7 +1100,7 @@ $main.ColumnCount = 1
 $main.RowCount = 5
 [void]$main.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
 [void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 62)))   # Row 0: Device bar
-[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 174)))  # Row 1: Capture card
+[void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 194)))  # Row 1: Capture card
 [void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 44)))   # Row 2: Actions + Status
 [void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 32)))   # Row 3: Log header
 [void]$main.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))   # Row 4: Log body
@@ -1066,7 +1200,7 @@ $cardGrid.Dock = 'Fill'
 $cardGrid.ColumnCount = 2
 $cardGrid.RowCount = 2
 [void]$cardGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-[void]$cardGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 360)))
+[void]$cardGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 376)))
 [void]$cardGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
 [void]$cardGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48)))
 Set-DoubleBuffered $cardGrid
@@ -1076,13 +1210,13 @@ $cardInfoPanel.Dock = 'Fill'
 $cardInfoPanel.Padding = New-Object System.Windows.Forms.Padding(0, 0, 12, 0)
 
 $cardText = New-Object System.Windows.Forms.Label
-$cardText.Text = "Inicie a sessão, execute o cenário no controle e finalize para gerar o ZIP.`r`nCaptura passiva: getevent, logcat, focus-live, dumpsys e registros da Sonda."
+$cardText.Text = 'HOME leve por padrão. Para medir apps, escolha RAM. Logs podem conter dados pessoais.'
 $cardText.Dock = 'Fill'
 $cardText.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
 $cardText.ForeColor = [System.Drawing.Color]::FromArgb(183, 198, 216)
 
 $cardTitle = New-Object System.Windows.Forms.Label
-$cardTitle.Text = 'Captura HOME'
+$cardTitle.Text = 'Fire Home Lab  •  F8 salva a tela fora do ZIP'
 $cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold)
 $cardTitle.ForeColor = [System.Drawing.Color]::White
 $cardTitle.Dock = 'Top'
@@ -1094,7 +1228,7 @@ $cardInfoPanel.Controls.Add($cardTitle)
 $scenarioPanel = New-Object System.Windows.Forms.Panel
 $scenarioPanel.Dock = 'Fill'
 $lblScenario = New-Object System.Windows.Forms.Label
-$lblScenario.Text = 'Cenário / Duração'
+$lblScenario.Text = 'Perfil e cenário  /  Duração'
 $lblScenario.Location = New-Object System.Drawing.Point(8, 2)
 $lblScenario.Size = New-Object System.Drawing.Size(220, 18)
 $lblScenario.ForeColor = $textMuted
@@ -1110,12 +1244,17 @@ $script:comboScenario.Dock = 'Fill'
 $script:comboScenario.Font = New-Object System.Drawing.Font('Segoe UI', 9.0)
 Enable-DarkComboBox $script:comboScenario $bgSurface $btnHover
 [void]$script:comboScenario.Items.AddRange(@(
-    'Livre (sem cenário fixo)',
+    'Leve · HOME livre',
     '1 · HOME 1x (em outro app)',
     '2 · HOME 2x rápido',
     '3 · HOME já no Projectivy',
     '4 · HOME pós-repouso',
-    '5 · HOME ao abrir/fechar app'
+    '5 · HOME ao abrir/fechar app',
+    'RAM · Todos os apps',
+    'RAM · SmartTube',
+    'RAM · Serviços Amazon',
+    'Profundo · Sem sonda',
+    'Profundo · Com sonda'
 ))
 $script:comboScenario.SelectedIndex = 0
 $scenarioWrap.Controls.Add($script:comboScenario)
@@ -1130,8 +1269,8 @@ $script:comboDuration = New-Object System.Windows.Forms.ComboBox
 $script:comboDuration.Dock = 'Fill'
 $script:comboDuration.Font = New-Object System.Drawing.Font('Segoe UI', 9.0)
 Enable-DarkComboBox $script:comboDuration $bgSurface $btnHover
-[void]$script:comboDuration.Items.AddRange(@('Sem limite', '2 min', '5 min', '10 min'))
-$script:comboDuration.SelectedIndex = 0
+[void]$script:comboDuration.Items.AddRange(@('20 min', '2 min', '5 min', '10 min'))
+$script:comboDuration.SelectedIndex = 1
 $durationWrap.Controls.Add($script:comboDuration)
 
 $scenarioPanel.Controls.AddRange(@($lblScenario, $scenarioWrap, $durationWrap))
@@ -1139,7 +1278,7 @@ $scenarioPanel.Controls.AddRange(@($lblScenario, $scenarioWrap, $durationWrap))
 $timerPanel = New-Object System.Windows.Forms.Panel
 $timerPanel.Dock = 'Fill'
 $script:lblCaptureTimer = New-Object System.Windows.Forms.Label
-$script:lblCaptureTimer.Text = '00:00 (manual)'
+$script:lblCaptureTimer.Text = 'Pronto'
 $script:lblCaptureTimer.Font = New-Object System.Drawing.Font('Consolas', 13, [System.Drawing.FontStyle]::Bold)
 $script:lblCaptureTimer.Location = New-Object System.Drawing.Point(0, 6)
 $script:lblCaptureTimer.Size = New-Object System.Drawing.Size(172, 26)
@@ -1290,7 +1429,16 @@ $script:timerCapture = New-Object System.Windows.Forms.Timer
 $script:timerCapture.Interval = 1000
 $script:timerCapture.Add_Tick({
     try {
-        $script:ElapsedSeconds++
+        if ($script:Busy -or -not $script:Capture) { return }
+        $script:ElapsedSeconds = [int][Math]::Floor($script:Capture.Clock.Elapsed.TotalSeconds)
+        foreach ($stream in $script:Capture.Streams) {
+            if ($stream.Name -in @('series','logcat') -and ($stream.Process.HasExited -or $stream.File.Length -gt 64MB)) {
+                Add-UiLog "Fluxo $($stream.Name) interrompido ou limite de 64 MiB atingido. Salvando coleta parcial." 'WARN'
+                $script:Capture.Issues.Add('Sessão parcial.')
+                Finish-Capture
+                return
+            }
+        }
         $limitText = if ($script:MaxCaptureSeconds -gt 0) { (' / {0:mm\:ss}' -f [TimeSpan]::FromSeconds($script:MaxCaptureSeconds)) } else { ' (manual)' }
         $script:lblCaptureTimer.Text = ('{0:mm\:ss}{1}' -f [TimeSpan]::FromSeconds($script:ElapsedSeconds), $limitText)
         if ($script:captureProgress) { $script:captureProgress.Invalidate() }
@@ -1328,7 +1476,18 @@ $btnCompare.Add_Click({ Compare-BridgeReferences })
 $btnInstallProbe.Add_Click({ Install-Probe; Update-ProbeBadge })
 $btnOpenProbe.Add_Click({ Open-Probe })
 $btnMark.Add_Click({ Add-EventMarker })
-$form.Add_FormClosing({ if ($script:Capture) { Finish-Capture } })
+$form.KeyPreview = $true
+$form.Add_KeyDown({ param($sender,$e) if ($e.KeyCode -eq 'F8') { $e.SuppressKeyPress = $true; Save-LabScreen } })
+$form.Add_FormClosing({ param($sender,$e) if ($script:Busy) { $e.Cancel=$true; return }; if ($script:Capture) { Finish-Capture } })
+Set-LabLock $false
+$script:comboScenario.Add_SelectedIndexChanged({
+    $cardText.Text = switch ($script:comboScenario.SelectedIndex) {
+        10 { 'Inicia a sonda instalada. Inclui foco, processos, serviços e logs amplos. Revise o ZIP antes de compartilhar.' }
+        9 { 'Coleta ampla sem iniciar a sonda. Maior impacto. Use em sessões curtas e revise o ZIP.' }
+        { $_ -in 6,7,8 } { 'Todos os processos visíveis a cada 10 s. PSS e CPU por processo nas extremidades. Não limpa a RAM.' }
+        default { 'Pressione HOME no controle físico. Sem sonda ou consulta repetida de foco. Não digite senhas durante a captura.' }
+    }
+})
 $form.Add_Shown({
     $script:AdbPath = Find-Adb
     if ($script:AdbPath) { Add-UiLog "ADB encontrado: $script:AdbPath" } else { Add-UiLog 'ADB não localizado. Use Baixar ADB ou Localizar ADB.' 'WARN' }
@@ -1336,4 +1495,5 @@ $form.Add_Shown({
     Update-ProbeBadge
 })
 
-[void]$form.ShowDialog()
+if (-not $script:LabTest) { [void]$form.ShowDialog() }
+

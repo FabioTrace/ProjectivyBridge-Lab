@@ -117,6 +117,13 @@ jobs:
             Write-Host "Sintaxe válida: $file"
           }
 
+      - name: Validar análise e simular três perfis com ADB local
+        shell: powershell
+        run: |
+          node test.cjs
+          if ($LASTEXITCODE) { throw 'Testes do painel falharam.' }
+          ./Test-Lab.ps1
+
       - name: Instalar compilador de executáveis PowerShell
         shell: powershell
         run: |
@@ -130,7 +137,11 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ needs.android.outputs.version }}'
+          $version = '1.0.0'
+          $template = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path 'Painel.html').Path))
+          $source = [IO.File]::ReadAllText((Resolve-Path 'ProjectivyBridge-Lab.ps1').Path)
+          if (-not $source.Contains('__LAB_TEMPLATE__')) { throw 'Template ausente.' }
+          [IO.File]::WriteAllText((Join-Path $PWD 'Bundle.ps1'), $source.Replace('__LAB_TEMPLATE__',$template),[Text.Encoding]::UTF8)
           if ([string]::IsNullOrWhiteSpace($version)) { throw 'Versão não informada pelo job Android.' }
           $apkItem = Get-ChildItem -Path 'android-artifact' -Filter 'BridgeLabProbe-*.apk' -File -Recurse | Select-Object -First 1
           if (-not $apkItem) { throw 'O APK da mesma compilação não foi encontrado para incorporação.' }
@@ -144,9 +155,9 @@ jobs:
           }
 
           New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
-          $exePath = "dist\ProjectivyBridge-Lab-$version.exe"
+          $exePath = "dist\ProjectivyBridge-Lab-$version-rc1.exe"
           $compileArgs = @{
-            inputFile = 'ProjectivyBridge-Lab.ps1'
+            inputFile = 'Bundle.ps1'
             outputFile = $exePath
             noConsole = $true
             x64 = $true
@@ -166,7 +177,9 @@ jobs:
           $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($exe.FullName)
           if (-not $assembly.Name) { throw 'O arquivo gerado não foi reconhecido como assembly .NET.' }
           Write-Host "EXE validado: $($exe.FullName) ($($exe.Length) bytes)."
-          Get-FileHash $exe.FullName -Algorithm SHA256
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          Write-Host "SHA256=$hash"
+          "$hash  $($exe.Name)" | Set-Content ($exe.FullName+'.sha256') -Encoding Ascii
 
           $resourcePaths = @(
             (Join-Path $env:LOCALAPPDATA 'ProjectivyBridgeLab\Recursos\BridgeLabProbe.apk'),
@@ -197,14 +210,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lab-windows-${{ github.run_number }}
-          path: dist/ProjectivyBridge-Lab-*.exe
+          path: dist/ProjectivyBridge-Lab-*.exe*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   release:
     name: Publicar pré-release
     needs: [android, windows_app]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: false # Candidato de teste. Sem publicação automática.
     runs-on: ubuntu-latest
     permissions:
       contents: write

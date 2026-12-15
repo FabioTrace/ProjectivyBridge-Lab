@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Fire Home Lab • Sessão</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#162f40;font:15px/1.5 system-ui}header{background:#102e3e;color:white;padding:26px max(4%,(100% - 1200px)/2)}main{width:92%;max-width:1200px;margin:auto;padding:18px 0 60px}h1,h2,p{margin:4px 0 10px}h1{font-size:26px}h2{font-size:18px}small{color:#52ddd0;letter-spacing:2px;font-weight:bold}section,article{background:white;border-radius:12px;padding:18px;box-shadow:0 1px 4px #182a3a12;margin-bottom:14px}#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}b{display:block;font-size:24px;color:#046961}input,button,select{font:inherit;border-radius:6px;padding:7px;border:1px solid #c7d0da;max-width:100%;margin:4px}button{cursor:pointer;background:#07675f;color:white}button:focus,input:focus{outline:3px solid #e49216}.scroll{overflow:auto;max-height:415px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}th,td{padding:8px 11px;text-align:right;white-space:nowrap;border-bottom:1px solid #e4ebf0}th{position:sticky;top:0;background:#e8f1f5}td:first-child,th:first-child{text-align:left}tr:hover{background:#effbf8}p{color:#456073}#warn,#error{color:#8b4100}canvas{width:100%;height:175px}label{display:inline-block}#meta{overflow-wrap:anywhere}
+</style>
+<header><small>FIRE HOME LAB　/　1.0 RC</small><h1 id="title">Análise local</h1><div id="meta"></div></header>
+<main>
+<section><label>Comparar com outro PAINEL.html <input type="file" id="ref" accept=".html"></label><button id="clear">Remover referência</button>
+<p id="error" role="alert"></p><div id="comparison"></div><div id="warn"></div></section>
+<div id="cards"></div>
+<section><h2>Memória disponível e CPU do sistema</h2><p id="legend"></p><canvas width="1200" height="185" id="graph"></canvas>
+<details><summary>Amostras e horários do aparelho</summary><div id="samples"></div></details></section>
+<section><h2>Processos observados</h2>
+<p>Valores em MiB. RSS pode contar páginas compartilhadas mais de uma vez. PSS divide essas páginas. Ausência na amostra não comprova encerramento. CPU por processo é a leitura do dumpsys cpuinfo ao final, com janela própria.</p>
+<label>Filtrar <input id="search" placeholder="Nome ou pacote"></label>
+<button data-filter="amazon">Amazon</button><button data-filter="smarttube|liskov">SmartTube</button><button data-filter="projengmenu|firehome|dumbtv|labprobe">HOME e Lab</button><button data-filter="">Todos</button>
+<select id="sort" aria-label="Ordenação"><option value="peak">Pico de RSS</option><option value="post">PSS final</option><option value="growth">Variação PSS</option><option value="cpu">CPU final</option><option value="changes">Mudanças de PID</option></select>
+<div id="apps"></div><p>Selecione um processo para ver sua evolução.</p><div id="detail"></div></section>
+<section><h2>HOME • etapas no log</h2><p>Intervalos em ms a partir do START do launcher Amazon. Só associamos o primeiro START do Projectivy e seu Displayed em até 12 s. Eventos ambíguos ficam sem duração. O botão físico, o foco e a imagem vista na TV podem diferir.</p><div id="home"></div></section>
+<section><h2>Abertura de atividades</h2><p>Tempo informado pelo Android em Displayed. Retomadas sem esse registro ficam fora do cálculo. Compare partidas frias e retomadas em testes separados.</p><div id="launches"></div></section>
+<section><h2>Eventos e estabilidade</h2><p>Linhas candidatas por tipo, sem inferir a causa. Marcadores usam /proc/uptime e os logs usam relógio monotônico. Após suspensão podem divergir.</p><div id="events"></div><div id="markers"></div></section>
+<p>Processamento local. O painel contém dados do aparelho. Revise antes de compartilhar. Não use mais memória disponível isoladamente como evidência de ganho.</p>
+</main>
+<script type="application/octet-stream" id="payload">__SESSION__</script>
+<script>
+'use strict';
+function analyse(d){
+ const apps=new Map(), samples=[], home=[], launches=new Map(), events=[], warnings=[];
+ const app=name=>{
+  if(!apps.has(name)) apps.set(name,{name,changes:0,seen:0});
+  return apps.get(name);
+ };
+ const kib=x=>Number(x.replace(/,/g,''))/1024;
+ let last;
+ for(const chunk of (d.series||'').split(/^@sample\s*$/m).slice(1)){
+  const time=chunk.match(/^\s*(\d+\.\d+)\s+\d+\.\d+/);
+  if(!time)continue;
+  const s={t:+time[1],ps:new Map()};
+  for(const [key,v] of [['MemAvailable','ram'],['MemTotal','total'],['SwapFree','swap']]){
+   const m=chunk.match(new RegExp(key+':\\s*(\\d+)\\s+kB'));if(m)s[v]=kib(m[1]);
+  }
+  const cpu=chunk.match(/^cpu\s+([\d \t]+)/m);
+  if(cpu){
+   const v=cpu[1].trim().split(/\s+/).map(Number).slice(0,8);
+   const sum=v.reduce((a,b)=>a+b,0),idle=v[3]+(v[4]||0);
+   if(last&&sum>last.sum&&idle>=last.idle&&idle-last.idle<=sum-last.sum)
+    s.cpu=100*(1-(idle-last.idle)/(sum-last.sum));
+   last={sum,idle};
+  }
+  const lines=chunk.trim().split(/\r?\n/);
+  const i=lines.findIndex(l=>/\bPID\b.*\bRSS\b.*\bNAME\b/.test(l));
+  if(i>=0){
+   const keys=lines[i].trim().split(/\s+/);
+   for(const line of lines.slice(i+1)){
+    const cols=line.trim().split(/\s+/),pid=cols[keys.indexOf('PID')],rss=cols[keys.indexOf('RSS')],name=cols[keys.indexOf('NAME')];
+    if(!name||!/^\d+$/.test(pid)||!/^\d+$/.test(rss))continue;
+    const row=s.ps.get(name)||{rss:0,pids:[]};
+    row.rss+=kib(rss);row.pids.push(pid);s.ps.set(name,row);
+   }
+  }
+  for(const [name,row] of s.ps){
+   const a=app(name),ids=row.pids.sort().join(',');
+   if(a.ids&&a.ids!==ids)a.changes++;
+   a.ids=ids;a.seen++;a.peak=Math.max(a.peak||0,row.rss);
+  }
+  samples.push(s);
+ }
+ for(const key of ['pre','post']){
+  const block=(d[key]||'').split('Total PSS by process:')[1]?.split(/Total PSS by|Total RAM:/)[0]||'';
+  for(const m of block.matchAll(/^\s*([\d,]+)K:\s+(.+?)\s+\(pid \d+/gm)){
+   const a=app(m[2]);a[key]=(a[key]||0)+kib(m[1]);
+  }
+ }
+ for(const m of (d.cpu||'').matchAll(/^\s*([\d.]+)%\s+\d+\/(.+?):\s+[\d.]+%/gm)){
+  const a=app(m[2]);a.cpu=(a.cpu||0)+Number(m[1]);
+ }
+ for(const a of apps.values())if(a.pre!=null&&a.post!=null)a.growth=a.post-a.pre;
+ let h;
+ for(const l of (d.log||'').split(/\r?\n/)){
+  const ts=l.match(/^\s*\[?\s*(\d+\.\d+)/);if(!ts)continue;
+  const t=Math.round(+ts[1]*1000);
+  const start=l.match(/\bSTART u\d+ .*?\bcmp=([\w.]+)\/([^\s}]+)/);
+  if(h&&(t<h.t||t-h.t>12000)) h=null;
+  if(start&&/^com\.amazon\.(tv\.launcher|firehomestarter)$/.test(start[1])){
+   h={t};home.push(h);
+  }
+  if(h&&/homewatch: HOME antecipado validado/i.test(l)&&h.signal==null)h.signal=t-h.t;
+  if(h&&start?.[1]==='com.spocky.projengmenu'){
+   if(h.request!=null)h.ambiguous=true;
+   h.request=t-h.t;h.activity=start[2];
+  }
+  const display=l.match(/\bDisplayed ([\w.]+)\/([^:\s]+).*?: \+(?:(\d+)s)?(\d+)ms/);
+  if(display){
+   const name=display[1],ms=Number(display[3]||0)*1000+Number(display[4]);
+   if(!launches.has(name)) launches.set(name,[]);
+   launches.get(name).push(ms);
+   if(h&&name==='com.spocky.projengmenu'&&h.request!=null&&h.activity===display[2]){
+    if(!h.ambiguous)h.end=t-h.t;
+    h=null;
+   }
+  }
+  const hit=l.match(/ANR in |FATAL EXCEPTION|am_anr:|am_crash:|am_proc_died:|am_proc_start:|lowmemorykiller|ramGuardian: trim=|homewatch: HOME antecipado validado/i);
+  if(hit)events.push([t/1000,hit[0],l.slice(hit.index+hit[0].length).trim().slice(0,140)]);
+ }
+ if(!d.log?.trim())warnings.push('Sem logcat utilizável.');
+ if(!samples.some(s=>s.ram!=null))warnings.push('MemAvailable indisponível.');
+ if(d.mode!=='Leve'){
+  if(!samples.some(s=>s.ps.size)) warnings.push('Sem inventário de processos.');
+  if(![...apps.values()].some(a=>a.post!=null)) warnings.push('PSS final indisponível.');
+  if(![...apps.values()].some(a=>a.cpu!=null)) warnings.push('CPU por processo indisponível.');
+ }
+ if(!samples.some(s=>s.cpu!=null))warnings.push('Sem dois contadores válidos de CPU.');
+ if(d.issues)warnings.push(d.issues);
+ const markers=[];
+ for(const l of (d.markers||'').split('\n')){try{const x=JSON.parse(l);markers.push([parseFloat(x.device_proc_uptime),x.label])}catch{}}
+ return {apps,samples,home,launches,events,warnings,markers};
+}
+function median(v){
+ const x=v.filter(Number.isFinite).sort((a,b)=>a-b),n=x.length;
+ return n?(x[Math.floor(n/2)]+x[Math.floor((n-1)/2)])/2:null;
+}
+function metrics(r){
+ return {'RAM disponível · mediana (MiB)':median(r.samples.map(s=>s.ram)),
+ 'CPU · mediana (%)':median(r.samples.map(s=>s.cpu)),
+ 'Amazon → Projectivy (ms)':median(r.home.map(h=>h.end)),
+ 'Sequências completas':r.home.filter(h=>h.end!=null).length};
+}
+function decode(str){
+ const d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(str),c=>c.charCodeAt(0))));
+ if(d.schema!==1||typeof d.series!=='string')throw Error('Formato incompatível');
+ return d;
+}
+function render(d){
+ const $=id=>document.getElementById(id),add=(p,tag,v)=>{const n=document.createElement(tag);if(v!=null)n.textContent=v;p.append(n);return n};
+ const fmt=v=>v==null?'—':typeof v==='number'?v.toLocaleString('pt-BR',{maximumFractionDigits:2}):v;
+ function table(id,headers,rows,click){
+  const root=$(id);root.replaceChildren();root.className='scroll';
+  if(!rows.length){root.textContent='Sem registros para exibir.';return}
+  const t=add(root,'table'),h=add(t,'tr');headers.forEach(v=>add(h,'th',v));
+  for(const row of rows){
+   const tr=add(t,'tr');row.forEach((v,i)=>{
+    const td=add(tr,'td');
+    if(!i&&click)add(td,'button',v).onclick=()=>click(v);else td.textContent=fmt(v);
+   });
+  }
+ }
+ const r=analyse(d),m=metrics(r),ss=r.samples;
+ let ref=null;
+ $('title').textContent=d.scenario;
+ $('meta').textContent=[d.stamp,d.mode,d.device,ss.length+' amostras'].join('  •  ');
+ $('warn').textContent=r.warnings.join(' ');
+ for(const [title,value] of Object.entries(m)) add(add($('cards'),'article',title),'b',fmt(value));
+ table('samples',['Uptime (s)','Disponível MiB','Swap livre MiB','CPU %','Nomes visíveis'],ss.map(s=>[s.t,s.ram,s.swap,s.cpu,s.ps.size||null]));
+ const g=$('graph'),ctx=g.getContext('2d'),total=ss.find(s=>s.total)?.total;
+ $('legend').textContent='Verde • RAM disponível em MiB (0 a '+fmt(total)+')　|　Azul • CPU ocupada sem iowait (0 a 100%)';
+ if(!ss.length)g.hidden=true;
+ else{
+  ctx.lineWidth=1;ctx.strokeStyle='#e0ebef';
+  for(let y=12;y<=172;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(1200,y);ctx.stroke()}
+  for(const [k,max,color] of [['ram',total,'#05836f'],['cpu',100,'#3667df']]){
+   if(!max)continue;
+   ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=3;let prev;
+   for(const s of ss){
+    if(s[k]==null){prev=null;continue}
+    const x=5+1190*(s.t-ss[0].t)/(ss.at(-1).t-ss[0].t||1),y=172-160*s[k]/max;
+    if(prev){ctx.beginPath();ctx.moveTo(...prev);ctx.lineTo(x,y);ctx.stroke()}
+    ctx.fillRect(x-2,y-2,4,4);prev=[x,y];
+   }
+  }
+ }
+ function list(){
+  const q=$('search').value.trim().toLowerCase().split('|'),k=$('sort').value;
+  const rows=[...r.apps.values()].filter(a=>q.some(s=>a.name.toLowerCase().includes(s))).sort((a,b)=>(b[k]??-Infinity)-(a[k]??-Infinity));
+  table('apps',['Processo','RSS pico','PSS inicial','PSS final','Δ PSS','CPU %','Presenças','Trocas PID','PSS ref. final'],rows.map(a=>[a.name,a.peak,a.pre,a.post,a.growth,a.cpu,a.seen||null,a.seen?a.changes:null,ref?.apps.get(a.name)?.post]),name=>{
+   table('detail',[name+' • uptime (s)','PID','RSS MiB','Disponível MiB'],ss.map(s=>[s.t,s.ps.get(name)?.pids.join(', '),s.ps.get(name)?.rss,s.ram]));
+   $('detail').scrollIntoView({block:'nearest'});
+  });
+  const launches=[...r.launches].map(([name,v])=>[name,v.length,median(v),Math.max(...v),median(ref?.launches.get(name)||[])]);
+  table('launches',['Pacote','N','Mediana ms','Máx. ms','Mediana ref.'],launches);
+ }
+ list();$('search').oninput=list;$('sort').onchange=list;
+ document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{$('search').value=b.dataset.filter;list()});
+ table('home',['Amazon (s)','Sinal Bridge','Pedido Projectivy','Displayed','Estado'],r.home.map(h=>[h.t/1000,h.signal,h.ambiguous?null:h.request,h.end,h.ambiguous?'Ambíguo':h.end!=null?'Completo':'Incompleto']));
+ table('events',['Tempo (s)','Tipo','Trecho • últimos 500'],r.events.slice(-500));
+ table('markers',['Uptime (s)','Anotação'],r.markers);
+ $('clear').onclick=()=>{ref=null;$('ref').value='';$('comparison').replaceChildren();$('error').textContent='';list()};
+ $('ref').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  $('clear').onclick();
+  try{
+   if(f.size>64000000)throw Error('Referência acima de 64 MB');
+   const payload=(await f.text()).match(/id="payload">([A-Za-z0-9+/=]+)</);
+   if(!payload)throw Error('Escolha um PAINEL.html gerado pelo Lab 1.0');
+   const b=decode(payload[1]);ref=analyse(b);const other=metrics(ref);
+   $('error').textContent='Referência • '+[b.stamp,b.scenario,b.mode,b.device].join(' • ')+
+    (['mode','device','scenario'].some(k=>b[k]!==d[k])?' • Condições diferentes. Evite conclusões diretas.':'')+' '+ref.warnings.join(' ');
+   table('comparison',['Métrica','Atual','Referência','Atual − ref.'],Object.entries(m).map(([k,v])=>[k,v,other[k],v!=null&&other[k]!=null?v-other[k]:null]));
+   list();
+  }catch(err){$('error').textContent=err.message}
+ };
+}
+if(typeof document!=='undefined'){
+ try{render(decode(document.getElementById('payload').textContent))}
+ catch{document.getElementById('error').textContent='Abra o PAINEL.html da pasta de uma sessão concluída.'}
+}
+</script></html>
