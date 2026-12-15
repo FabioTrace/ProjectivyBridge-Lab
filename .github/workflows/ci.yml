@@ -2,7 +2,7 @@ name: Compilar e validar o Lab
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'lab/diagnostico-fire-tv-1.0']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -204,7 +204,7 @@ jobs:
   release:
     name: Publicar pré-release
     needs: [android, windows_app]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
