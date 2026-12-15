@@ -1,5 +1,5 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
-const {analyse,metrics,median}=Function(fs.readFileSync('Painel.html','utf8').split('<script>')[1].split('</script>')[0]+';return {analyse,metrics,median}')();
+const {analyse,metrics,median,deltas}=Function(fs.readFileSync('Painel.html','utf8').split('<script>')[1].split('</script>')[0]+';return {analyse,metrics,median,deltas}')();
 const start=' I ActivityManager: START u0 {cmp=';
 const am=start+'com.amazon.tv.launcher/.Home}',pr=start+'com.spocky.projengmenu/.Main}',end=' I ActivityManager: Displayed com.spocky.projengmenu/.Main: +1s342ms';
 const log=['1.000'+am,'1.150'+pr,'2.500'+end,'3.100'+am,'3.130'+pr,'3.220'+pr,'4.800'+end,'6.300'+am,'20.000'+pr,'21.000'+end].join('\n');
@@ -20,3 +20,22 @@ assert.equal(median([]),null);
 assert.equal(Object.values(metrics(analyse({})))[0],null);
 assert.ok(analyse({series:'Permission denied'}).warnings.length>0);
 console.log('Parser, memory, CPU, missing data, HOME and ambiguity checks passed');
+const delta=deltas({markers:[[10,'Referência F7']],samples:[{t:4,ram:100},{t:12,ram:145},{t:78,ram:107}]});
+assert.deepEqual(delta,[[10,100,45,7]]);
+assert.equal(analyse({framed:true,series:sample}).samples.length,0);
+assert.equal(analyse({framed:true,series:sample+'@end\n'}).samples.length,1);
+// Exercise the actual offline HTML with generated data only.
+if(process.argv.includes('--browser')){
+ const {execFileSync}=require('node:child_process');
+ const path=require('node:path'),os=require('node:os');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lab-preview-'));
+ const d={schema:1,scenario:'Laboratorio',device:'TV',mode:'Leve',stamp:'ensaio',series:sample,pre:pss,log,markers:JSON.stringify({label:'</script><b>untrusted</b>',device_proc_uptime:'12.00'})};
+ const file=path.join(dir,'session.html');
+ const html=fs.readFileSync('Painel.html','utf8').replace('__SESSION__',Buffer.from(JSON.stringify(d)).toString('base64'));
+ fs.writeFileSync(file,html);
+ const dom=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+dir,'--dump-dom',require('node:url').pathToFileURL(file).href],{encoding:'utf8',timeout:30000});
+ assert.ok(dom.includes('<button>org.smarttube.beta</button>'));
+ assert.ok(dom.includes('<td>Completo</td>'));
+ assert.ok(dom.includes('&lt;b&gt;untrusted&lt;/b&gt;'));
+ console.log('Rendered offline dashboard in Chrome');
+}

@@ -13,13 +13,14 @@
 <div id="cards"></div>
 <section><h2>Memória disponível e CPU do sistema</h2><p id="legend"></p><canvas width="1200" height="185" id="graph"></canvas>
 <details><summary>Amostras e horários do aparelho</summary><div id="samples"></div></details></section>
+<section><h2>Antes e depois de F7</h2><p>Variação de memória disponível em MiB. Cada marco usa a última amostra até 20 s antes, a primeira até 20 s depois e a primeira de 60 a 80 s depois. F7 apenas marca o instante. Compare com uma sessão de controle.</p><div id="delta"></div></section>
 <section><h2>Processos observados</h2>
 <p>Valores em MiB. RSS pode contar páginas compartilhadas mais de uma vez. PSS divide essas páginas. Ausência na amostra não comprova encerramento. CPU por processo é a leitura do dumpsys cpuinfo ao final, com janela própria.</p>
 <label>Filtrar <input id="search" placeholder="Nome ou pacote"></label>
 <button data-filter="amazon">Amazon</button><button data-filter="smarttube|liskov">SmartTube</button><button data-filter="projengmenu|firehome|dumbtv|labprobe">HOME e Lab</button><button data-filter="">Todos</button>
 <select id="sort" aria-label="Ordenação"><option value="peak">Pico de RSS</option><option value="post">PSS final</option><option value="growth">Variação PSS</option><option value="cpu">CPU final</option><option value="changes">Mudanças de PID</option></select>
 <div id="apps"></div><p>Selecione um processo para ver sua evolução.</p><div id="detail"></div></section>
-<section><h2>HOME • etapas no log</h2><p>Intervalos em ms a partir do START do launcher Amazon. Só associamos o primeiro START do Projectivy e seu Displayed em até 12 s. Eventos ambíguos ficam sem duração. O botão físico, o foco e a imagem vista na TV podem diferir.</p><div id="home"></div></section>
+<section><h2>HOME • etapas no log</h2><p>Intervalos em ms a partir do START do launcher Amazon. Só associamos o primeiro START do Projectivy e seu Displayed em até 12 s. Eventos ambíguos ficam sem duração. O botão físico, o foco e a imagem vista na TV podem diferir.</p><div id="home"></div><details><summary>Teclas HOME candidatas • getevent</summary><p>Confirme o mapeamento do controle. Ausência de linhas não comprova ausência do toque.</p><div id="keys"></div></details></section>
 <section><h2>Abertura de atividades</h2><p>Tempo informado pelo Android em Displayed. Retomadas sem esse registro ficam fora do cálculo. Compare partidas frias e retomadas em testes separados.</p><div id="launches"></div></section>
 <section><h2>Eventos e estabilidade</h2><p>Linhas candidatas por tipo, sem inferir a causa. Marcadores usam /proc/uptime e os logs usam relógio monotônico. Após suspensão podem divergir.</p><div id="events"></div><div id="markers"></div></section>
 <p>Processamento local. O painel contém dados do aparelho. Revise antes de compartilhar. Não use mais memória disponível isoladamente como evidência de ganho.</p>
@@ -36,6 +37,7 @@ function analyse(d){
  const kib=x=>Number(x.replace(/,/g,''))/1024;
  let last;
  for(const chunk of (d.series||'').split(/^@sample\s*$/m).slice(1)){
+  if(d.framed&&!/^@end\s*$/m.test(chunk)){warnings.push('Amostra incompleta descartada.');continue}
   const time=chunk.match(/^\s*(\d+\.\d+)\s+\d+\.\d+/);
   if(!time)continue;
   const s={t:+time[1],ps:new Map()};
@@ -105,7 +107,7 @@ function analyse(d){
   const hit=l.match(/ANR in |FATAL EXCEPTION|am_anr:|am_crash:|am_proc_died:|am_proc_start:|lowmemorykiller|ramGuardian: trim=|homewatch: HOME antecipado validado/i);
   if(hit)events.push([t/1000,hit[0],l.slice(hit.index+hit[0].length).trim().slice(0,140)]);
  }
- if(!d.log?.trim())warnings.push('Sem logcat utilizável.');
+ if(!d.log?.trim())warnings.push('Sem eventos selecionados no log. Verifique o arquivo bruto.');
  if(!samples.some(s=>s.ram!=null))warnings.push('MemAvailable indisponível.');
  if(d.mode!=='Leve'){
   if(!samples.some(s=>s.ps.size)) warnings.push('Sem inventário de processos.');
@@ -117,6 +119,14 @@ function analyse(d){
  const markers=[];
  for(const l of (d.markers||'').split('\n')){try{const x=JSON.parse(l);markers.push([parseFloat(x.device_proc_uptime),x.label])}catch{}}
  return {apps,samples,home,launches,events,warnings,markers};
+}
+function deltas(r){
+ return r.markers.filter(m=>m[1]==='Referência F7').map(([t])=>{
+  const pick=(lo,hi)=>r.samples.filter(s=>s.ram!=null&&s.t>=t+lo&&s.t<t+hi);
+  const pre=pick(-20,0).at(-1)?.ram;
+  const diff=x=>pre!=null&&x!=null?x-pre:null;
+  return [t,pre,diff(pick(0,20)[0]?.ram),diff(pick(60,80)[0]?.ram)];
+ });
 }
 function median(v){
  const x=v.filter(Number.isFinite).sort((a,b)=>a-b),n=x.length;
@@ -184,7 +194,9 @@ function render(d){
  list();$('search').oninput=list;$('sort').onchange=list;
  document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{$('search').value=b.dataset.filter;list()});
  table('home',['Amazon (s)','Sinal Bridge','Pedido Projectivy','Displayed','Estado'],r.home.map(h=>[h.t/1000,h.signal,h.ambiguous?null:h.request,h.end,h.ambiguous?'Ambíguo':h.end!=null?'Completo':'Incompleto']));
+ table('keys',['Eventos DOWN • até 300'],(d.homeKeys||[]).map(x=>[x]));
  table('events',['Tempo (s)','Tipo','Trecho • últimos 500'],r.events.slice(-500));
+ table('delta',['Uptime (s)','Antes','Δ imediato','Δ após 60 s'],deltas(r));
  table('markers',['Uptime (s)','Anotação'],r.markers);
  $('clear').onclick=()=>{ref=null;$('ref').value='';$('comparison').replaceChildren();$('error').textContent='';list()};
  $('ref').onchange=async e=>{

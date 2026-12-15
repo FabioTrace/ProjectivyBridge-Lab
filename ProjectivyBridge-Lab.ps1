@@ -113,6 +113,7 @@ function Find-Adb {
         $candidates.Add((Join-Path $env:USERPROFILE 'Downloads\ProjectivyBridge-Dependencias\platform-tools\adb.exe'))
     }
     $candidates.Add('C:\ProjectivyBridge-Dependencias\platform-tools\adb.exe')
+    $candidates.Add('C:\ProjectivyBridge-Dependencias\android-sdk\platform-tools\adb.exe')
     $candidates.Add('C:\ProjectivyBridge-Dependencias\adb.exe')
     $candidates.Add((Join-Path $script:AppRoot 'platform-tools\adb.exe'))
     foreach ($candidate in $candidates) {
@@ -397,13 +398,18 @@ function Write-TimeSync {
 
 
 function Add-EventMarker {
+    param([string]$QuickLabel)
+    $currentSession = $script:Capture
     try {
         if (-not $script:Capture) { throw 'Inicie uma sessão antes de marcar um evento.' }
-        $label = Show-TextPrompt -Title 'Marcar evento observado' -Prompt 'O que acabou de acontecer? (ex.: HOME pressionado, Amazon apareceu, Projectivy apareceu)' -DefaultValue 'HOME pressionado'
-        if ([string]::IsNullOrWhiteSpace($label)) { return }
+        $label = $QuickLabel
+        if (-not $label) { $label = Show-TextPrompt -Title 'Marcar evento observado' -Prompt 'O que acabou de acontecer? (ex.: HOME pressionado, Amazon apareceu, Projectivy apareceu)' -DefaultValue 'HOME pressionado' }
+        if ([string]::IsNullOrWhiteSpace($label) -or $script:Capture -ne $currentSession -or $script:Busy) { return }
         $hostBefore = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         $device = Invoke-AdbText -Serial $script:Capture.Serial -Arguments @('shell','cat','/proc/uptime') -TimeoutSeconds 8
         $hostAfter = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        if ($script:Capture -ne $currentSession -or $script:Busy) { return }
+        if ($device.ExitCode -ne 0 -or $device.Text -notmatch '^\d+\.\d+') { throw 'Relógio do aparelho indisponível.' }
         $entry = [pscustomobject]@{ label=$label; host_utc_before_ms=$hostBefore; device_proc_uptime=$device.Text.Trim(); host_utc_after_ms=$hostAfter; host_midpoint_utc_ms=[int64](($hostBefore+$hostAfter)/2) }
         $markerPath = Join-Path $script:Capture.Dir 'event-markers.jsonl'
         [System.IO.File]::AppendAllText($markerPath,(($entry | ConvertTo-Json -Compress) + [Environment]::NewLine),([System.Text.UTF8Encoding]::new($false)))
@@ -539,7 +545,7 @@ function Start-LabMonitoring {
         Start-LabStream $Session focus 'shell "for i in $(seq 1 620); do cat /proc/uptime; dumpsys window windows | grep -E ''mCurrentFocus|mFocusedApp''; sleep 2; done"'
     }
     # Limit remote lifetime even if the host disappears. No sh -c double parsing.
-    $loop = 'shell "i=0; while [ $i -lt '+([int](1200/$interval)+3)+' ]; do '+$probe+'; i=$((i+1)); sleep '+$interval+'; done"'
+    $loop = 'shell "i=0; while [ $i -lt '+([int](1200/$interval)+3)+' ]; do '+$probe+'; echo @end; i=$((i+1)); sleep '+$interval+'; done"'
     Start-LabStream $Session series $loop
 }
 
@@ -558,7 +564,13 @@ function Write-LabDashboard {
             }
         }
     }
+    $data.homeKeys = @()
+    $keyPath = Join-Path $Session.Dir 'getevent-live.txt'
+    if (Test-Path $keyPath) {
+        $data.homeKeys = @([IO.File]::ReadLines($keyPath) | Where-Object { $_ -match 'EV_KEY\s+(KEY_HOME|KEY_HOMEPAGE|0066|00ac)\s+(DOWN|00000001)\s*$' } | Select-Object -First 300)
+    }
     $data.log = $lines.ToString()
+    $data.framed = $true
     $data.issues = $Session.Issues -join ' '
     $template = '__LAB_TEMPLATE__'
     if ($template.StartsWith('__LAB_')) { $template = [IO.File]::ReadAllText((Join-Path $script:AppRoot 'Painel.html')) }
@@ -768,10 +780,10 @@ function Finish-Capture {
     try {
         Add-UiLog 'Encerrando os fluxos de captura...'
         Stop-LabStreams $capture
-        Save-LabState $capture 'post'
         Stop-AndPull-Probe -Serial $capture.Serial -Directory $capture.Dir -SessionId $script:ProbeSessionId
         $script:ProbeSessionId = $null
         Add-UiLog 'Coletando estado final do Fire Stick...'
+        Save-LabState $capture 'post'
         Write-LabDashboard $capture
         foreach ($issue in $capture.Issues) { Add-UiLog $issue 'WARN' }
         Write-TimeSync -Serial $capture.Serial -Directory $capture.Dir -Label 'session_end'
@@ -1054,7 +1066,7 @@ $title.Location = New-Object System.Drawing.Point(74, 15)
 $title.Size = New-Object System.Drawing.Size(420, 28)
 
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = 'Diagnóstico passivo Fire TV · ADB + Sonda Android'
+$subtitle.Text = 'Fire TV  •  HOME, memória e desempenho  •  Sonda opcional'
 $subtitle.ForeColor = $textMuted
 $subtitle.Location = New-Object System.Drawing.Point(75, 44)
 $subtitle.Size = New-Object System.Drawing.Size(520, 20)
@@ -1216,7 +1228,7 @@ $cardText.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
 $cardText.ForeColor = [System.Drawing.Color]::FromArgb(183, 198, 216)
 
 $cardTitle = New-Object System.Windows.Forms.Label
-$cardTitle.Text = 'Fire Home Lab  •  F8 salva a tela fora do ZIP'
+$cardTitle.Text = 'F7 marca o instante   •   F8 salva a tela'
 $cardTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Bold)
 $cardTitle.ForeColor = [System.Drawing.Color]::White
 $cardTitle.Dock = 'Top'
@@ -1477,7 +1489,14 @@ $btnInstallProbe.Add_Click({ Install-Probe; Update-ProbeBadge })
 $btnOpenProbe.Add_Click({ Open-Probe })
 $btnMark.Add_Click({ Add-EventMarker })
 $form.KeyPreview = $true
-$form.Add_KeyDown({ param($sender,$e) if ($e.KeyCode -eq 'F8') { $e.SuppressKeyPress = $true; Save-LabScreen } })
+$form.Add_KeyDown({
+    param($sender,$e)
+    if ($e.KeyCode -eq 'F8') { $e.SuppressKeyPress = $true; Save-LabScreen }
+    if ($e.KeyCode -eq 'F7' -and $script:Capture -and -not $script:Busy) {
+        $e.SuppressKeyPress = $true
+        Add-EventMarker -QuickLabel 'Referência F7'
+    }
+})
 $form.Add_FormClosing({ param($sender,$e) if ($script:Busy) { $e.Cancel=$true; return }; if ($script:Capture) { Finish-Capture } })
 Set-LabLock $false
 $script:comboScenario.Add_SelectedIndexChanged({

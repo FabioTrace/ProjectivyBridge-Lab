@@ -20,6 +20,9 @@ jobs:
       - name: Baixar o repositório
         uses: actions/checkout@v4
 
+      - name: Validar renderização offline no Chrome
+        run: node test.cjs --browser
+
       - name: Ler versão do projeto
         id: meta
         shell: bash
@@ -177,6 +180,7 @@ jobs:
           $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($exe.FullName)
           if (-not $assembly.Name) { throw 'O arquivo gerado não foi reconhecido como assembly .NET.' }
           Write-Host "EXE validado: $($exe.FullName) ($($exe.Length) bytes)."
+          Copy-Item GUIA.txt dist/
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
           Write-Host "SHA256=$hash"
           "$hash  $($exe.Name)" | Set-Content ($exe.FullName+'.sha256') -Encoding Ascii
@@ -210,73 +214,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lab-windows-${{ github.run_number }}
-          path: dist/ProjectivyBridge-Lab-*.exe*
+          path: |
+            dist/ProjectivyBridge-Lab-*.exe*
+            dist/GUIA.txt
           if-no-files-found: error
           retention-days: 30
 
-  release:
-    name: Publicar pré-release
-    needs: [android, windows_app]
-    if: false # Candidato de teste. Sem publicação automática.
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Baixar APK Android
-        uses: actions/download-artifact@v4
-        with:
-          name: lab-android-${{ github.run_number }}
-          path: release-assets/android
-
-      - name: Baixar aplicativo Windows
-        uses: actions/download-artifact@v4
-        with:
-          name: lab-windows-${{ github.run_number }}
-          path: release-assets/windows
-
-      - name: Validar os dois aplicativos e publicar pré-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.android.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="$(find release-assets/android -type f -name "BridgeLabProbe-${VERSION}.apk" -print -quit)"
-          EXE="$(find release-assets/windows -type f -name "ProjectivyBridge-Lab-${VERSION}.exe" -print -quit)"
-          test -n "$APK" && test -s "$APK"
-          test -n "$EXE" && test -s "$EXE"
-          unzip -tq "$APK"
-          if [[ "$(head -c 2 "$EXE")" != "MZ" ]]; then
-            echo "O aplicativo Windows não possui assinatura PE MZ." >&2
-            exit 1
-          fi
-
-          APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
-          EXE_SHA="$(sha256sum "$EXE" | cut -d ' ' -f 1)"
-          TAG="lab-${VERSION}-build-${GITHUB_RUN_NUMBER}"
-          SHORT_SHA="${GITHUB_SHA:0:7}"
-          NOTES=$(mktemp)
-          cat > "$NOTES" <<EOF_NOTES
-          ProjectivyBridge Lab ${VERSION} — dois aplicativos prontos para uso.
-
-          Downloads desta versão:
-          - ProjectivyBridge-Lab-${VERSION}.exe: aplicativo Windows autônomo x64. Inclui a sonda APK e os arquivos de referência; baixa o ADB oficial sob demanda.
-          - BridgeLabProbe-${VERSION}.apk: sonda Android para instalação manual.
-
-          Integridade SHA-256:
-          - Windows EXE: ${EXE_SHA}
-          - Android APK: ${APK_SHA}
-
-          Commit: ${GITHUB_SHA}
-          Execução: #${GITHUB_RUN_NUMBER}
-
-          O build automático valida os arquivos e a estrutura do APK. A operação real ainda precisa ser testada no Windows e no Fire TV.
-          EOF_NOTES
-
-          gh release create "$TAG" \
-            "$EXE" \
-            "$APK" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "ProjectivyBridge Lab ${VERSION} — build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
-            --notes-file "$NOTES" \
-            --prerelease

@@ -9,7 +9,7 @@ using System;
 public class Fake {
  public static void Main(string[] args) {
    string cmd=string.Join(" ",args);
-   if(cmd.Contains("@sample")) Console.WriteLine("@sample\n10.00 1.00\nMemAvailable: 204800 kB\ncpu 1 2 3 4\nPID RSS NAME\n70 130 app.test");
+   if(cmd.Contains("@sample")) Console.WriteLine("@sample\n10.00 1.00\nMemAvailable: 204800 kB\ncpu 1 2 3 4\nPID RSS NAME\n70 130 app.test\n@end");
    else if(cmd.Contains("logcat")) Console.WriteLine("10.000 200 200 I FireHomeBridge: homewatch: HOME antecipado validado");
    else if(cmd.Contains("getevent -lt")) Console.WriteLine("[ 10.100] /dev/input/event0: EV_KEY KEY_HOME DOWN");
    else if(cmd.Contains("dumpsys window windows |")) Console.WriteLine("mCurrentFocus=abc");

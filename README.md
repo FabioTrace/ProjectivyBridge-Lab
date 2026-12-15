@@ -1,3 +1,19 @@
+# Fire Home Lab 1.0.0 RC1 para Windows
+
+Esta branch testa o coletor Windows. A sonda Android e a interface web experimental continuam nas versões anteriores. O workflow gera artefatos de teste sem publicar Release. O pacote Windows contém o executável com o painel integrado, o SHA-256 e o [guia de coleta](GUIA.txt).
+
+Para iniciar, selecione **RAM · Todos os apps** por cinco minutos, sem instalar a sonda. Em seguida faça uma sessão HOME separada. Abra o arquivo local **PAINEL.html** gerado ao finalizar. F7 marca uma ação para comparar a RAM antes e depois. F8 salva uma tela fora do ZIP.
+
+## Verificação
+
+- Execute `node test.cjs` para testar os cálculos. O Actions também renderiza uma sessão sintética no Chrome.
+- O Windows executa `Test-Lab.ps1` com um ADB simulado, valida o ZIP, o painel e a captura do FireHomeBridge. O teste seguinte inicia o EXE e verifica a extração dos recursos.
+- A validação física de permissões, volume de coleta, imagem, tempos e interferência do coletor ainda depende do aparelho. Veja o [protocolo](GUIA.txt).
+
+---
+
+## Documentação histórica da linha 0.2.x
+
 # ProjectivyBridge Lab
 
 Ferramentas para registrar e comparar o comportamento do Fire TV durante os testes do botão HOME. O laboratório reúne um aplicativo Windows autônomo e um APK de apoio instalado no aparelho.
@@ -69,3 +85,4 @@ Os registros são gravados no computador e no próprio Fire TV. O Lab transfere 
 O GitHub Actions compila o APK Android e o executável Windows, valida ambos e verifica os scripts PowerShell. Somente quando as etapas passam o GitHub publica uma pré-release com os dois aplicativos e os hashes SHA-256 registrados nas notas.
 
 As Releases são versões de laboratório, não versões estáveis do ProjectivyBridge. A compilação automática confirma que os arquivos foram gerados e passaram pelas verificações do fluxo; o funcionamento no Fire TV ainda depende de teste no aparelho.
+

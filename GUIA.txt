@@ -1,0 +1,48 @@
+FIRE HOME LAB 1.0.0 RC1   |   Windows x64
+Teste do coletor. Guarde sua versão anterior. Não precisa instalar a sonda.
+
+1. Extraia o ZIP e abra ProjectivyBridge-Lab-1.0.0-rc1.exe. Se já usa ADB,
+   selecione seu Fire Stick. Se necessário, use Localizar ADB ou Baixar ADB,
+   conecte pelo IP na rede local e autorize seu computador na TV.
+2. Escolha o perfil, a duração e Iniciar. Aguarde o aviso de captura iniciada.
+   Use o controle físico. Finalize ou deixe o tempo terminar.
+3. Abra PAINEL.html na pasta gerada. Para comparar, carregue o PAINEL.html
+   de outra sessão. Os arquivos ficam em %LOCALAPPDATA%\ProjectivyBridgeLab\Relatorios.
+   O botão de comparação 2.8.2 × 2.9.0 examina código antigo, não sessões.
+
+PRIMEIRA COLETA
+RAM · Todos os apps, 5 min. Sem mudar configurações, aguarde 30 s, abra
+SmartTube, reproduza algo, volte ao Projectivy, abra outro app e retorne.
+Observe por pelo menos 80 s após a última ação. Anote a versão do Bridge.
+Se houver limpeza, pressione F7 no PC no instante da ação. F7 também serve
+para marcar o mesmo momento em um teste sem limpeza. Nunca dispara a limpeza.
+F8 captura a tela fora do ZIP. Evite durante testes cronometrados.
+
+PERFIS
+Leve e cenários HOME 1 a 5 — logcat filtrado, getevent se permitido, RAM e
+contadores da CPU a cada 15 s. Em outro app, faça cinco retornos ao Projectivy,
+voltando ao mesmo app entre tentativas. Para avaliar flashes, filme controle e TV.
+RAM — todos os processos visíveis a cada 10 s. Os três cenários RAM usam
+a mesma coleta. PSS e CPU por processo são amostras de início e fim.
+Profundo — a cada 5 s mais foco a cada 2 s, logs, serviços e jobs. Impacto maior.
+Use por 2 min ao investigar falha repetível. Só a última opção inicia a sonda
+se ela já estiver instalada. Uma sonda previamente ativa pode afetar outros testes.
+
+LEITURA
+Os intervalos são aproximados e somam o tempo dos comandos. Acesso negado
+e métricas ausentes são possíveis. Não some RSS para estimar a RAM do sistema.
+A variação após F7 pode incluir trabalhos de fundo. Compare com uma sessão de
+controle de mesma duração, versão, cenário, rede e carga. Separe inicialização
+fria de retomada. Não conclua melhora por uma amostra. Registre também fluidez,
+tempo de abertura, recargas e falhas. Para estimar o impacto da coleta, compare
+a mesma sequência filmada sem Lab e com Lab, alternando a ordem.
+HOME usa intervalos do log do sistema, sem garantir a imagem efetivamente vista.
+Os tempos de tecla física são candidatos e exigem confirmar o mapeamento.
+A sonda APK permanece na versão anterior, com assinatura de depuração. Se
+houver incompatibilidade de assinatura, use o perfil sem sonda. Não desinstale
+a anterior só para testar. O EXE não tem assinatura Authenticode de distribuição.
+
+PRIVACIDADE
+Não digite senhas durante a captura. Logs podem registrar entradas, pacotes,
+identificadores, títulos e URLs. O HTML contém dados da sessão. Revise antes
+de compartilhar. Não publique logs, ZIPs ou telas em repositórios públicos.
